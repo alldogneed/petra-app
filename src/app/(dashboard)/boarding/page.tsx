@@ -2555,7 +2555,7 @@ function ExtendStayDialog({
           <button
             className="btn-primary flex-1"
             disabled={isPending || !newCheckout || newCheckout < minDate || (hasCheckout && newCheckout === currentCheckout)}
-            onClick={() => onConfirm(newCheckout + "T12:00:00")}
+            onClick={() => onConfirm(new Date(`${newCheckout}T12:00:00`).toISOString())}
           >
             <Calendar className="w-4 h-4" />
             {isPending ? "שומר..." : hasCheckout ? "עדכן תאריך יציאה" : "הגדר תאריך יציאה"}
