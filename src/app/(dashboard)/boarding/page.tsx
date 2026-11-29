@@ -64,7 +64,8 @@ import { toast } from "sonner";
 import { PetraLoader } from "@/components/ui/PetraLoader";
 import { CustomerPicker, type PickerCustomer } from "@/components/customers/CustomerPicker";
 import { usePermissions } from "@/hooks/usePermissions";
-import { StayBillingBlock } from "@/components/boarding/StayBillingBlock";
+import { StayBillingBlock, stayBillingKey, fetchStayBilling, reportOrderSync } from "@/components/boarding/StayBillingBlock";
+import { pickDayStayPriceItem } from "@/lib/stay-billing";
 import { staysOverlap, staysShareNight, israelDayKey } from "@/lib/boarding-overlap";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -976,6 +977,7 @@ function TimelineView({
   // Pointer events (mouse + touch). Mouse: press and move 5px. Touch: long-press 300ms,
   // then move — a finger that moves earlier is a normal scroll.
   const queryClient = useQueryClient();
+  const { canWritePayments: canSyncOrder } = usePermissions();
   const [drag, setDrag] = useState<TimelineDrag | null>(null);
   const [pendingMove, setPendingMove] = useState<TimelinePendingMove | null>(null);
   const suppressClickRef = useRef(false);
@@ -998,11 +1000,13 @@ function TimelineView({
       fetchJSON<BoardingStay>(`/api/boarding/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify(patch.checkIn !== undefined && canSyncOrder ? { ...patch, syncOrder: true } : patch),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setPendingMove(null);
       toast.success("ההזמנה עודכנה");
+      reportOrderSync(res);
+      queryClient.invalidateQueries({ queryKey: ["boarding-billing"] });
     },
     onError: (err: unknown) => {
       setPendingMove(null);
@@ -1251,6 +1255,7 @@ function TimelineView({
     if (m.patch.checkIn) {
       const out = m.patch.checkOut;
       text += ` · ${formatDateTimeShort(m.patch.checkIn)}${out ? ` → ${formatDateTimeShort(out)}` : " (ללא תאריך יציאה)"}`;
+      if (canSyncOrder) return `${text}? אם לשהייה יש הזמנה כספית, גם היא תתעדכן לפי התאריכים החדשים (אלא אם כבר שולם עליה).`;
     } else {
       text += ` · התאריכים לא משתנים`;
     }
@@ -2252,7 +2257,7 @@ function EditStayDialog({
   /** Opens the regular check-in / check-out dialog for this stay. */
   onCheckin?: () => void;
   onCheckout?: () => void;
-  onSave: (data: { checkIn: string; checkOut: string | null; roomId: string | null; notes: string; isTentative?: boolean }) => void;
+  onSave: (data: { checkIn: string; checkOut: string | null; roomId: string | null; notes: string; isTentative?: boolean; syncOrder?: boolean }) => void;
   onCancel: () => void;
   isPending: boolean;
   /** "אשר הזמנה" on a temporary hold — saves `isTentative: false` right away. */
@@ -2281,6 +2286,17 @@ function EditStayDialog({
 
   const invalidRange = !!checkOut && new Date(checkOut) <= new Date(checkIn);
   const nights = checkOut && !invalidRange ? calcNights(checkIn, checkOut) : 0;
+
+  // Dates changed + the stay has a payment order → offer to update it too (גבעת הכלבים 29/11/2026).
+  const { canSeeFinance, canWritePayments: canWriteStayPayments } = usePermissions();
+  const { data: stayBilling } = useQuery({
+    queryKey: stayBillingKey(stay.id),
+    queryFn: () => fetchStayBilling(stay.id),
+    enabled: canSeeFinance && !!stay.customer,
+  });
+  const datesChanged = checkIn !== toLocalInput(stay.checkIn) || checkOut !== (stay.checkOut ? toLocalInput(stay.checkOut) : "");
+  const offerOrderSync = datesChanged && canWriteStayPayments && (stayBilling?.orderCount ?? 0) > 0;
+  const [syncOrder, setSyncOrder] = useState(true);
 
   // Rooms that are full for the chosen dates (same rule as the server: shared nights, this stay excluded).
   const fullRoomIds = useMemo(() => {
@@ -2413,6 +2429,21 @@ function EditStayDialog({
             <textarea className="input w-full text-sm" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
 
+          {offerOrderSync && (
+            <label className="flex items-start gap-2.5 cursor-pointer p-3 rounded-xl bg-amber-50 border border-amber-200">
+              <input
+                type="checkbox"
+                className="mt-0.5 w-4 h-4 accent-brand-500 flex-shrink-0"
+                checked={syncOrder}
+                onChange={(e) => setSyncOrder(e.target.checked)}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-petra-text">קיימת הזמנה כספית מקושרת. לעדכן גם אותה?</span>
+                <span className="block text-xs text-petra-muted mt-0.5">התאריכים ומספר הלילות בהזמנה יתעדכנו לפי השהייה. אם כבר שולם או הופקה חשבונית, ההזמנה לא תשתנה ותופיע הודעה.</span>
+              </span>
+            </label>
+          )}
+
           {isReserved && (
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
@@ -2448,6 +2479,7 @@ function EditStayDialog({
                 roomId: roomId || null,
                 notes,
                 ...(isReserved && isTentative !== initialTentative ? { isTentative } : {}),
+                ...(offerOrderSync ? { syncOrder } : {}),
               })
             }
           >
@@ -3071,6 +3103,15 @@ function BoardingPageContent() {
       (sd.pet.breed ?? "").includes(serviceDogSearch)
   );
 
+  // Same-day stay → billed as one day from the price list's day item ("יום הרגלה") — 29/11/2026.
+  const { data: newStayPriceItems = [] } = useQuery<{ id: string; name: string; category: string | null; unit: string; basePrice: number; isActive?: boolean }[]>({
+    queryKey: ["price-list-items-all-active"],
+    queryFn: () => fetch("/api/price-list-items").then((r) => (r.ok ? r.json() : [])),
+    enabled: showNewStay && canWritePayments,
+    staleTime: 60_000,
+  });
+  const newStayDayItem = pickDayStayPriceItem(Array.isArray(newStayPriceItems) ? newStayPriceItems : []);
+
   // ── Mutations ──
 
   const createMutation = useMutation({
@@ -3099,7 +3140,11 @@ function BoardingPageContent() {
       // exist — a failed order is reported but does not undo them.
       let orderFailed = false;
       const nights = checkOutDT ? calcNights(checkInDT, checkOutDT) : 0;
-      if (data.createOrder && canWritePayments && data.customerId && !serviceDogMode && nights > 0 && data.pricePerNight > 0) {
+      const dayStay = !!checkOutDT && nights === 0;
+      const units = dayStay ? 1 : nights;
+      const unitPrice = dayStay ? (newStayDayItem?.basePrice ?? data.pricePerNight) : data.pricePerNight;
+      const wantsOrder = data.createOrder && canWritePayments && !!data.customerId && !serviceDogMode && units > 0 && unitPrice > 0;
+      if (wantsOrder) {
         for (const stay of created) {
           const petName = selectedCustomer?.pets.find((p) => p.id === stay.petId)?.name ?? "";
           try {
@@ -3116,7 +3161,9 @@ function BoardingPageContent() {
                 relatedEntityType: "BoardingStay",
                 relatedEntityId: stay.id,
                 suppressPaymentRequest: true,
-                lines: [{ name: `פנסיון${petName ? ` — ${petName}` : ""}`, unit: "לילה", quantity: nights, unitPrice: data.pricePerNight }],
+                lines: [dayStay
+                  ? { name: `${newStayDayItem?.name?.trim() || "יום פנסיון"}${petName ? ` — ${petName}` : ""}`, unit: "יום", quantity: 1, unitPrice, priceListItemId: newStayDayItem?.id }
+                  : { name: `פנסיון${petName ? ` — ${petName}` : ""}`, unit: "לילה", quantity: nights, unitPrice }],
               }),
             });
             if (!r.ok) orderFailed = true;
@@ -3125,7 +3172,7 @@ function BoardingPageContent() {
           }
         }
       }
-      return { created, orderFailed, withOrder: data.createOrder && nights > 0 && data.pricePerNight > 0 && canWritePayments };
+      return { created, orderFailed, withOrder: wantsOrder };
     },
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["boarding"] });
@@ -3339,15 +3386,18 @@ function BoardingPageContent() {
   });
 
   const editStayMutation = useMutation({
-    mutationFn: ({ id, ...data }: { id: string; checkIn: string; checkOut: string | null; roomId: string | null; notes: string; isTentative?: boolean }) =>
+    mutationFn: ({ id, ...data }: { id: string; checkIn: string; checkOut: string | null; roomId: string | null; notes: string; isTentative?: boolean; syncOrder?: boolean }) =>
       fetchJSON<BoardingStay>(`/api/boarding/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setEditStay(null);
       toast.success("ההזמנה עודכנה");
+      reportOrderSync(res);
+      queryClient.invalidateQueries({ queryKey: ["boarding-billing"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
     },
     onError: (err: unknown) => {
       const msg = err instanceof Error ? err.message : "שגיאה בעדכון ההזמנה";
@@ -3386,7 +3436,7 @@ function BoardingPageContent() {
       fetchJSON<BoardingStay>(`/api/boarding/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ checkOut }),
+        body: JSON.stringify({ checkOut, ...(canWritePayments ? { syncOrder: true } : {}) }),
       }),
     onMutate: async ({ id, checkOut }) => {
       await queryClient.cancelQueries({ queryKey: ["boarding"] });
@@ -3401,6 +3451,8 @@ function BoardingPageContent() {
       toast.error(_err instanceof Error && _err.message ? _err.message : "שגיאה בעדכון תאריך היציאה. נסה שוב.");
     },
     onSuccess: (updatedStay: BoardingStay) => {
+      reportOrderSync(updatedStay);
+      queryClient.invalidateQueries({ queryKey: ["boarding-billing"] });
       queryClient.setQueryData<BoardingStay[]>(["boarding"], (old) =>
         old?.map((s) => s.id === updatedStay.id ? updatedStay : s) ?? []
       );
@@ -5010,16 +5062,18 @@ function BoardingPageContent() {
               const checkInDT = `${form.checkIn}T${form.checkInTime || "12:00"}`;
               const checkOutDT = `${form.checkOut}T${form.checkOutTime || "12:00"}`;
               const nights = calcNights(checkInDT, checkOutDT);
-              const total = nights * form.pricePerNight * form.petIds.length;
+              const dayStay = nights === 0;
+              const unitPrice = dayStay ? (newStayDayItem?.basePrice ?? form.pricePerNight) : form.pricePerNight;
+              const total = (dayStay ? 1 : nights) * unitPrice * form.petIds.length;
               return (
                 <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                   <div className="flex justify-between text-sm text-petra-muted">
-                    <span>לילות</span>
-                    <span>{nights}</span>
+                    <span>{dayStay ? "משך" : "לילות"}</span>
+                    <span>{dayStay ? "יום אחד (כניסה ויציאה באותו יום)" : nights}</span>
                   </div>
                   <div className="flex justify-between text-sm text-petra-muted">
-                    <span>מחיר ללילה</span>
-                    <span>₪{form.pricePerNight}</span>
+                    <span>{dayStay ? `מחיר ליום${newStayDayItem ? ` (${newStayDayItem.name.trim()})` : ""}` : "מחיר ללילה"}</span>
+                    <span>₪{unitPrice}</span>
                   </div>
                   <div className="flex justify-between text-sm text-petra-muted">
                     <span>כלבים</span>

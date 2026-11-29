@@ -9,6 +9,7 @@ import { ENTITY_TYPES } from "@/lib/activity-actions";
 import { cancelBoardingCheckoutReminders, rescheduleBoardingCheckoutReminder, scheduleBoardingThankYou } from "@/lib/reminder-service";
 import { syncBoardingToGcal, deleteBoardingFromGcal } from "@/lib/google-calendar";
 import { getBoardingStay, updateBoardingStay, deleteBoardingStay, ServiceError } from "@/services/boarding";
+import { countLinkedStayOrders, syncStayOrderToDates, type StayOrderSyncResult } from "@/services/stay-billing";
 
 const PatchBoardingSchema = z.object({
   checkIn: z.string().datetime().optional(),
@@ -25,6 +26,8 @@ const PatchBoardingSchema = z.object({
   feedingPlan: z.string().max(2000).nullable().optional(),
   medicalNeeds: z.string().max(2000).nullable().optional(),
   dailyTrainingMinutes: z.number().int().min(0).max(480).nullable().optional(),
+  /** Dates changed → also update the linked payment order (dates + nights). Needs PAYMENTS_WRITE. */
+  syncOrder: z.boolean().optional(),
 });
 
 export async function GET(
@@ -69,9 +72,15 @@ export async function PATCH(
       return NextResponse.json({ error: "אין הרשאה לשנות חדר או תאריכים של שהייה" }, { status: 403 });
     }
 
+    const { syncOrder, ...stayInput } = body;
+    const changesDates = body.checkIn !== undefined || body.checkOut !== undefined;
+    const before = changesDates
+      ? await prisma.boardingStay.findFirst({ where: { id: params.id, businessId: authResult.businessId }, select: { checkIn: true, checkOut: true } })
+      : null;
+
     let stay;
     try {
-      stay = await updateBoardingStay(authResult.businessId, prisma, params.id, body);
+      stay = await updateBoardingStay(authResult.businessId, prisma, params.id, stayInput);
     } catch (e) {
       if (e instanceof ServiceError) {
         const status = e.code === "NOT_FOUND" ? 404 : e.code === "CONFLICT" ? 409 : 400;
@@ -131,7 +140,22 @@ export async function PATCH(
       );
     }
 
-    return NextResponse.json(stay);
+    // Linked payment order follows the new dates (גבעת הכלבים 29/11/2026). Only when asked and allowed;
+    // otherwise the caller is told the order was left as it was.
+    let orderSync: StayOrderSyncResult | undefined;
+    // Minute precision: the edit dialog resends unchanged dates without seconds.
+    const minute = (d: Date | null | undefined) => (d ? Math.floor(d.getTime() / 60_000) : null);
+    const datesMoved = before && (minute(before.checkIn) !== minute(stay.checkIn) || minute(before.checkOut) !== minute(stay.checkOut));
+    if (before && datesMoved) {
+      const canSync = !!syncOrder && sessionHasTenantPermission(authResult.session, authResult.businessId, TENANT_PERMS.PAYMENTS_WRITE);
+      if (canSync) {
+        orderSync = await syncStayOrderToDates(authResult.businessId, stay.id, before, { checkIn: stay.checkIn, checkOut: stay.checkOut });
+      } else if ((await countLinkedStayOrders(authResult.businessId, stay.id)) > 0) {
+        orderSync = { status: "skipped", orders: [] };
+      }
+    }
+
+    return NextResponse.json(orderSync ? { ...stay, orderSync } : stay);
   } catch (error) {
     console.error("PATCH boarding stay error:", error);
     return NextResponse.json({ error: "שגיאה בעדכון שהייה" }, { status: 500 });

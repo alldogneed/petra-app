@@ -7,14 +7,14 @@
  * payment on it (POST /api/payments with orderId + boardingStayId).
  * Money is shown only with FINANCE_READ; writing needs PAYMENTS_WRITE (the server checks too).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Receipt, Plus, Wallet, Link2, PlusCircle } from "lucide-react";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PetraLoader } from "@/components/ui/PetraLoader";
-import { stayOrderAmount, type StayBilling } from "@/lib/stay-billing";
+import { stayOrderAmount, isDayStay, pickDayStayPriceItem, type StayBilling } from "@/lib/stay-billing";
 
 type StayBillingWithLines = StayBilling & { lines?: { name: string; quantity: number; unitPrice: number; lineTotal: number }[] };
 interface LinkableOrder { id: string; createdAt: string; total: number; status: string; lines: { name: string }[] }
@@ -47,6 +47,39 @@ export function stayBillingKey(stayId: string) {
   return ["boarding-billing", stayId] as const;
 }
 
+export async function fetchStayBilling(stayId: string): Promise<StayBillingWithLines | null> {
+  const r = await fetch(`/api/boarding/billing?ids=${encodeURIComponent(stayId)}`);
+  if (!r.ok) return readError(r, "שגיאה בטעינת החיוב");
+  const d = (await r.json()) as { billing: Record<string, StayBillingWithLines> };
+  return d.billing[stayId] ?? null;
+}
+
+interface OrderSyncResponse {
+  orderSync?: {
+    status: "none" | "updated" | "manual" | "skipped";
+    orders: { status: "updated" | "manual"; fromUnits: number | null; toUnits: number | null; fromTotal: number; toTotal: number; reason?: string }[];
+  };
+}
+
+/** Toast what happened to the linked payment order after a stay's dates changed (PATCH response). */
+export function reportOrderSync(res: unknown) {
+  const sync = (res as OrderSyncResponse | null)?.orderSync;
+  if (!sync || sync.status === "none") return;
+  if (sync.status === "skipped") {
+    toast.warning("תאריכי השהייה השתנו, אבל ההזמנה הכספית המקושרת לא עודכנה. כדאי לעדכן אותה.", { duration: 8000 });
+    return;
+  }
+  for (const o of sync.orders) {
+    if (o.status === "manual") {
+      toast.warning(`ההזמנה הכספית לא עודכנה: ${o.reason ?? "דרוש עדכון ידני"}. צריך לעדכן אותה ידנית.`, { duration: 9000 });
+    } else if (o.fromUnits != null && o.toUnits != null && o.fromUnits !== o.toUnits) {
+      toast.success(`גם ההזמנה הכספית עודכנה: ${o.fromUnits} ← ${o.toUnits} · ${formatIls(o.toTotal)}`);
+    } else {
+      toast.success("גם תאריכי ההזמנה הכספית עודכנו");
+    }
+  }
+}
+
 export function StayBillingBlock({
   stay,
   nights,
@@ -69,17 +102,26 @@ export function StayBillingBlock({
   const [showLinkForm, setShowLinkForm] = useState(false);
   const [linkOrderId, setLinkOrderId] = useState("");
   const [showAddon, setShowAddon] = useState(false);
+  // Same-day stay (settling-in day / day stay) = 1 day, priced from the price list's day item
+  // ("יום הרגלה") — גבעת הכלבים 29/11/2026: such a stay had 0 nights and no way to bill it.
+  const dayStay = !!stay.checkOut && isDayStay(stay.checkIn, stay.checkOut);
+  const units = dayStay ? 1 : nights;
+  const { data: priceItems = [] } = useQuery<{ id: string; name: string; category: string | null; unit: string; basePrice: number; isActive?: boolean }[]>({
+    queryKey: ["price-list-items-all-active"],
+    queryFn: () => fetch("/api/price-list-items").then((r) => (r.ok ? r.json() : [])),
+    enabled: dayStay && showOrderForm,
+    staleTime: 60_000,
+  });
+  const dayItem = dayStay ? pickDayStayPriceItem(Array.isArray(priceItems) ? priceItems : []) : null;
+  useEffect(() => {
+    if (dayItem) setPrice(dayItem.basePrice);
+  }, [dayItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const enabled = canSeeFinance && !!stay.customer;
   const { data, isLoading } = useQuery<StayBillingWithLines | null>({
     queryKey: stayBillingKey(stay.id),
     enabled,
-    queryFn: async () => {
-      const r = await fetch(`/api/boarding/billing?ids=${encodeURIComponent(stay.id)}`);
-      if (!r.ok) return readError(r, "שגיאה בטעינת החיוב");
-      const d = (await r.json()) as { billing: Record<string, StayBillingWithLines> };
-      return d.billing[stay.id] ?? null;
-    },
+    queryFn: () => fetchStayBilling(stay.id),
   });
 
   const invalidate = () => {
@@ -89,7 +131,7 @@ export function StayBillingBlock({
     queryClient.invalidateQueries({ queryKey: ["payments"] });
   };
 
-  const orderTotal = stayOrderAmount(nights, price, 1);
+  const orderTotal = stayOrderAmount(units, price, 1);
 
   const { data: linkable = [], isLoading: linkableLoading } = useQuery<LinkableOrder[]>({
     queryKey: ["boarding-billing", stay.id, "linkable"],
@@ -142,7 +184,9 @@ export function StayBillingBlock({
           relatedEntityType: "BoardingStay",
           relatedEntityId: stay.id,
           suppressPaymentRequest: true,
-          lines: [{ name: `פנסיון — ${stay.pet.name}`, unit: unitLabel === "ימים" ? "יום" : "לילה", quantity: nights, unitPrice: price }],
+          lines: [dayStay
+            ? { name: `${dayItem?.name?.trim() || "יום פנסיון"} — ${stay.pet.name}`, unit: "יום", quantity: 1, unitPrice: price, priceListItemId: dayItem?.id }
+            : { name: `פנסיון — ${stay.pet.name}`, unit: unitLabel === "ימים" ? "יום" : "לילה", quantity: nights, unitPrice: price }],
         }),
       });
       if (!r.ok) return readError(r, "שגיאה ביצירת ההזמנה");
@@ -279,7 +323,7 @@ export function StayBillingBlock({
           </p>
           {canWritePayments && !showOrderForm && !showLinkForm && (
             <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-secondary text-xs py-1 px-2.5" onClick={() => setShowOrderForm(true)} disabled={nights <= 0}>
+              <button type="button" className="btn-secondary text-xs py-1 px-2.5" onClick={() => setShowOrderForm(true)} disabled={units <= 0}>
                 <Plus className="w-3.5 h-3.5" />
                 צור הזמנה כספית
               </button>
@@ -315,22 +359,22 @@ export function StayBillingBlock({
               </div>
             </div>
           )}
-          {canWritePayments && nights <= 0 && (
+          {canWritePayments && units <= 0 && (
             <p className="text-[11px] text-petra-muted">כדי ליצור הזמנה צריך תאריך יציאה</p>
           )}
           {showOrderForm && (
             <div className="space-y-2 pt-1">
               <div className="grid grid-cols-2 gap-2 items-end">
                 <div>
-                  <label className="label text-xs">מחיר ל{unitLabel === "ימים" ? "יום" : "לילה"} (₪)</label>
+                  <label className="label text-xs">{dayStay ? `מחיר ליום${dayItem ? ` (${dayItem.name.trim()})` : ""}` : `מחיר ל${unitLabel === "ימים" ? "יום" : "לילה"}`} (₪)</label>
                   <input type="number" min={0} className="input w-full text-sm" value={price} onChange={(e) => setPrice(Number(e.target.value) || 0)} />
                 </div>
                 <div className="text-sm text-petra-text pb-2">
-                  {nights} {unitLabel} × ₪{price} = <span className="font-bold">{formatIls(orderTotal)}</span>
+                  {dayStay ? "יום אחד" : `${nights} ${unitLabel}`} × ₪{price} = <span className="font-bold">{formatIls(orderTotal)}</span>
                 </div>
               </div>
               <div className="flex gap-2">
-                <button type="button" className="btn-primary text-sm flex-1" disabled={createOrder.isPending || nights <= 0} onClick={() => createOrder.mutate()}>
+                <button type="button" className="btn-primary text-sm flex-1" disabled={createOrder.isPending || units <= 0} onClick={() => createOrder.mutate()}>
                   {createOrder.isPending ? "יוצר..." : "צור הזמנה"}
                 </button>
                 <button type="button" className="btn-secondary text-sm" onClick={() => setShowOrderForm(false)}>ביטול</button>

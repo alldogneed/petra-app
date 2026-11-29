@@ -1,6 +1,6 @@
 /** DB side of `src/lib/stay-billing.ts` — billing of boarding stays, scoped to one business. */
 import prisma from "@/lib/prisma";
-import { computeStayBilling, type StayBilling } from "@/lib/stay-billing";
+import { computeStayBilling, resizeStayLines, stayBillingUnits, type StayBilling } from "@/lib/stay-billing";
 import { ServiceError } from "@/services/types";
 import { createOrder, updateOrder } from "@/services/orders";
 import { EXCLUDED_ORDER_STATUSES } from "@/lib/lead-deal-value";
@@ -168,4 +168,101 @@ export async function addStayAddon(businessId: string, stayId: string, input: St
     lines: [line],
   });
   return { orderId: created.order?.id as string, appended: false };
+}
+
+// ─── Stay dates changed → the linked order follows (גבעת הכלבים 29/11/2026) ─────────────────────
+
+export interface StayOrderSyncItem {
+  orderId: string;
+  status: "updated" | "manual";
+  fromUnits: number | null;
+  toUnits: number | null;
+  fromTotal: number;
+  toTotal: number;
+  reason?: string;
+}
+
+export interface StayOrderSyncResult {
+  /** none = no linked order · updated = every order follows · manual = at least one needs a hand update · skipped = caller chose not to sync */
+  status: "none" | "updated" | "manual" | "skipped";
+  orders: StayOrderSyncItem[];
+}
+
+type StayDates = { checkIn: Date; checkOut: Date | null };
+
+/** Active orders linked to the stay — used to answer "is there something to update?". */
+export async function countLinkedStayOrders(businessId: string, stayId: string): Promise<number> {
+  return prisma.order.count({
+    where: { businessId, relatedEntityType: "BoardingStay", relatedEntityId: stayId, status: { notIn: EXCLUDED_ORDER_STATUSES } },
+  });
+}
+
+/**
+ * After a stay's dates changed: each active linked order gets the stay's dates, and when the number
+ * of nights changed its stay line is resized (add-ons untouched, discount kept). An order with a paid /
+ * pending payment or an invoice, or whose lines can't be recognised, is left as it is → "manual".
+ * Never throws for an order that can't be updated; the stay update has already happened.
+ */
+export async function syncStayOrderToDates(businessId: string, stayId: string, before: StayDates, after: StayDates): Promise<StayOrderSyncResult> {
+  const orders = await prisma.order.findMany({
+    where: { businessId, relatedEntityType: "BoardingStay", relatedEntityId: stayId, status: { notIn: EXCLUDED_ORDER_STATUSES } },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true, status: true, total: true, discountType: true, discountValue: true,
+      lines: { select: { name: true, unit: true, quantity: true, unitPrice: true, taxMode: true, priceListItemId: true, metadata: true } },
+    },
+  });
+  if (orders.length === 0) return { status: "none", orders: [] };
+
+  const fromUnits = stayBillingUnits(before.checkIn, before.checkOut);
+  const toUnits = stayBillingUnits(after.checkIn, after.checkOut);
+  const unitsChanged = fromUnits != null && toUnits != null && fromUnits !== toUnits;
+  const dates = { startAt: after.checkIn.toISOString(), endAt: after.checkOut ? after.checkOut.toISOString() : null };
+  const items: StayOrderSyncItem[] = [];
+
+  // Plan first: an add-on-only order (no stay line) just follows the dates when another order of the
+  // stay carries the stay line; alone it is a manual update.
+  const plans = orders.map((o) => {
+    const lines = o.lines.map((l) => ({
+      name: l.name, unit: l.unit, quantity: l.quantity, unitPrice: l.unitPrice,
+      taxMode: l.taxMode ?? undefined, priceListItemId: l.priceListItemId,
+      metadata: (() => { try { return l.metadata ? JSON.parse(l.metadata) : undefined; } catch { return undefined; } })(),
+    }));
+    return { order: o, plan: unitsChanged ? resizeStayLines(lines, fromUnits!, toUnits!) : null };
+  });
+  const anyStayLine = plans.some((p) => p.plan?.matched);
+
+  for (const { order: o, plan } of plans) {
+    const base = { orderId: o.id, fromUnits, toUnits, fromTotal: o.total, toTotal: o.total };
+    try {
+      if (!plan || (!plan.matched && anyStayLine) || (plan.matched && !plan.changed)) {
+        await updateOrder(businessId, prisma, o.id, dates);
+        items.push({ ...base, status: "updated", fromUnits: plan?.matched ? fromUnits : null, toUnits: plan?.matched ? toUnits : null });
+        continue;
+      }
+      if (!plan.matched) {
+        items.push({ ...base, status: "manual", reason: "לא זוהתה בהזמנה שורת לינה לעדכון" });
+        continue;
+      }
+      if (o.status !== "draft" && o.status !== "confirmed") {
+        items.push({ ...base, status: "manual", reason: "ההזמנה כבר בביצוע או הושלמה" });
+        continue;
+      }
+      const updated = await updateOrder(businessId, prisma, o.id, {
+        ...dates,
+        lines: plan.lines,
+        discountType: o.discountType ?? "none",
+        discountValue: o.discountValue ?? 0,
+      }, { allowUnpaidLineEdit: true });
+      items.push({ ...base, status: "updated", toTotal: updated.total });
+    } catch (e) {
+      if (e instanceof ServiceError && (e.code === "CONFLICT" || e.code === "VALIDATION")) {
+        items.push({ ...base, status: "manual", reason: e.code === "CONFLICT" ? "יש בהזמנה תשלום או מסמך חשבונאי" : e.message });
+        continue;
+      }
+      console.error("syncStayOrderToDates failed:", e);
+      items.push({ ...base, status: "manual", reason: "שגיאה בעדכון ההזמנה" });
+    }
+  }
+  return { status: items.some((i) => i.status === "manual") ? "manual" : "updated", orders: items };
 }

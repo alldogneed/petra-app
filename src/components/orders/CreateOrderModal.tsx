@@ -9,6 +9,7 @@ import {
   CreditCard, CheckCircle2, RefreshCw,
 } from "lucide-react";
 import { pickBoardingPriceItem } from "@/lib/boarding-price-item";
+import { pickDayStayPriceItem } from "@/lib/stay-billing";
 import { cn, toWhatsAppPhone } from "@/lib/utils";
 import { triggerLimitModal } from "@/lib/limit-reached";
 import { toast } from "sonner";
@@ -133,6 +134,8 @@ function calcBoardingUnits(
   business: Business,
 ): number {
   if (!checkInDate || !checkOutDate) return business.boardingMinNights || 1;
+  // Same-day stay (settling-in day) = one day, never the minimum nights (גבעת הכלבים 29/11/2026).
+  if (checkInDate === checkOutDate) return 1;
 
   const checkIn = new Date(`${checkInDate}T${checkInTime || "12:00"}:00`);
   const checkOut = new Date(`${checkOutDate}T${checkOutTime || "12:00"}:00`);
@@ -471,6 +474,7 @@ export function CreateOrderModal({
   // only while the line still carries the auto item at its list price (a manual edit wins).
   useEffect(() => {
     if (!isBoardingOrder || !boardingAutoItemId) return;
+    if (boardingCheckInDate && boardingCheckInDate === boardingCheckOutDate) return; // day item stays
     const next = pickBoardingPriceItem(allItems, boardingPetIds.length);
     if (!next || next.id === boardingAutoItemId) return;
     const current = allItems.find((i) => i.id === boardingAutoItemId);
@@ -480,7 +484,7 @@ export function CreateOrderModal({
         : l
     ));
     setBoardingAutoItemId(next.id);
-  }, [isBoardingOrder, boardingPetIds.length, allItems, boardingAutoItemId]);
+  }, [isBoardingOrder, boardingPetIds.length, allItems, boardingAutoItemId, boardingCheckInDate, boardingCheckOutDate]);
 
   // Build startAt
 
@@ -488,7 +492,8 @@ export function CreateOrderModal({
   const handleAdvanceToItems = useCallback(() => {
     if (isBoardingOrder && boardingUnits !== null && lines.length === 0) {
       // By dog count first ("פנסיון 2 כלבים"), never day care — גבעת הכלבים 25/11/2026.
-      const boardingItem = pickBoardingPriceItem(allItems, boardingPetIds.length);
+      const sameDay = !!boardingCheckInDate && boardingCheckInDate === boardingCheckOutDate;
+      const boardingItem = (sameDay ? pickDayStayPriceItem(allItems) : null) ?? pickBoardingPriceItem(allItems, boardingPetIds.length);
       if (boardingItem) {
         setBoardingAutoItemId(boardingItem.id);
         setLines([{
@@ -506,7 +511,7 @@ export function CreateOrderModal({
       }
     }
     setStep("items");
-  }, [isBoardingOrder, boardingUnits, lines.length, allItems, boardingPetIds]);
+  }, [isBoardingOrder, boardingUnits, lines.length, allItems, boardingPetIds, boardingCheckInDate, boardingCheckOutDate]);
 
   // Build startAt / endAt from boarding fields when in boarding mode
   useEffect(() => {
