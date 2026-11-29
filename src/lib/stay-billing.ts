@@ -9,6 +9,7 @@
  * which is not the same as 0.
  */
 import { EXCLUDED_ORDER_STATUSES } from "@/lib/lead-deal-value";
+import { israelDayKey } from "@/lib/boarding-overlap";
 
 export interface StayBillingOrder {
   id: string;
@@ -78,4 +79,75 @@ export function computeStayBilling(
 export function stayOrderAmount(nights: number, pricePerNight: number, dogs = 1): number {
   if (!(nights > 0) || !(pricePerNight >= 0)) return 0;
   return round2(nights * pricePerNight * Math.max(1, dogs));
+}
+
+// ─── Same-day stays + keeping the order in step with the stay dates (גבעת הכלבים 29/11/2026) ─────
+
+/** Israel calendar nights between check-in and check-out (0 = same day); null = no check-out. */
+export function stayNights(checkIn: Date | string, checkOut: Date | string | null | undefined): number | null {
+  if (checkOut == null) return null;
+  const a = israelDayKey(checkIn);
+  const b = israelDayKey(checkOut);
+  const diff = Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+  return Math.max(0, diff);
+}
+
+/** Check-in and check-out on the same Israel day (settling-in day / day stay = 0 nights). */
+export function isDayStay(checkIn: Date | string, checkOut: Date | string | null | undefined): boolean {
+  return stayNights(checkIn, checkOut) === 0;
+}
+
+/** Billable units of a stay: its nights, a same-day stay = 1 day; null = open-ended. */
+export function stayBillingUnits(checkIn: Date | string, checkOut: Date | string | null | undefined): number | null {
+  const n = stayNights(checkIn, checkOut);
+  return n == null ? null : Math.max(1, n);
+}
+
+export interface DayPriceCandidate { id: string; name: string; category?: string | null; unit: string; basePrice: number; isActive?: boolean }
+
+/**
+ * Price-list item for a one-day stay: "יום הרגלה" first, then "יום פנסיון" / "פנסיון יום", then a
+ * per-day boarding item (day care last). Boarding category only; null = none (the price stays editable).
+ */
+export function pickDayStayPriceItem<T extends DayPriceCandidate>(items: T[]): T | null {
+  const boarding = items.filter((i) => i.isActive !== false && (i.category ?? "").includes("פנסיון"));
+  const byName = (re: RegExp) => boarding.find((i) => re.test(i.name));
+  return (
+    byName(/הרגלה/) ??
+    byName(/יום\s*פנסיון|פנסיון\s*(של\s*)?יום|פנסיון\s*יומי/) ??
+    boarding.find((i) => i.unit === "per_day" && !/דיי\s*-?\s*קר|דייקר|day\s*care/i.test(i.name)) ??
+    boarding.find((i) => i.unit === "per_day") ??
+    null
+  );
+}
+
+export interface ResizableLine { name: string; unit: string; quantity: number; unitPrice: number }
+
+const STAY_UNITS = new Set(["per_night", "per_day", "לילה", "לילות", "יום", "ימים"]);
+
+/** A line that charges for the stay itself (nights / days), not an add-on. */
+export function isStayLine(l: { name: string; unit: string }): boolean {
+  return STAY_UNITS.has(l.unit) || /פנסיון|לינה|לילה|הרגלה/.test(l.name);
+}
+
+/**
+ * New quantities after the stay's units changed (oldUnits → newUnits). A stay line whose quantity
+ * is a multiple of the old units (nights, or nights × dogs) is scaled; add-ons are left as they are.
+ * `matched` false = no line could be recognised → the order needs a manual update.
+ */
+export function resizeStayLines<T extends ResizableLine>(lines: T[], oldUnits: number, newUnits: number): { lines: T[]; matched: boolean; changed: boolean } {
+  let matched = false;
+  let changed = false;
+  const out = lines.map((l) => {
+    if (!isStayLine(l) || oldUnits <= 0 || l.quantity <= 0) return l;
+    const factor = l.quantity / oldUnits;
+    // From 1 unit any quantity is a "multiple" — a 2 there may be an extra night, not 2 dogs → manual.
+    if (!Number.isInteger(factor) || (oldUnits === 1 && factor !== 1)) return l;
+    matched = true;
+    const quantity = factor * newUnits;
+    if (quantity === l.quantity) return l;
+    changed = true;
+    return { ...l, quantity };
+  });
+  return { lines: out, matched, changed };
 }

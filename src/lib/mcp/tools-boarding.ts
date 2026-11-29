@@ -58,6 +58,7 @@ import {
   type UpdateBoardingStayInput,
 } from "@/services/boarding";
 import { ServiceError } from "@/services/types";
+import { countLinkedStayOrders, syncStayOrderToDates } from "@/services/stay-billing";
 import { hasFeatureWithOverrides } from "@/lib/feature-flags";
 import {
   scheduleBoardingCheckoutReminder,
@@ -730,6 +731,7 @@ export function registerBoardingTools(server: McpServer, ctx: ToolCtx): void {
       checkout_notes: z.string().max(500).optional().describe("Append a timestamped check-out note"),
       idempotency_key: z.string().max(100).optional().describe("Client-generated key; a repeated call with the same key replays the first result"),
       dry_run: z.boolean().optional().describe("Preview only — nothing is changed"),
+      sync_order: z.boolean().optional().describe("When the dates change, also update the stay's linked payment order (dates + number of nights; add-ons and discount kept). Default true. Needs write:payments + the payments permission; an order with a payment or an invoice is never changed — the result says it needs a manual update."),
     },
     async (args) => {
       if (!ctx.hasScope("write:boarding")) return ctx.denyScope("update_boarding_stay", "write:boarding");
@@ -805,8 +807,14 @@ export function registerBoardingTools(server: McpServer, ctx: ToolCtx): void {
         if (!changes.length) throw new ServiceError("לא צוין שום שינוי לעדכון", "VALIDATION");
 
         const who = `${safeField(existing.pet?.name, 40) || "?"}${existing.customer ? ` של ${safeField(existing.customer.name, 40)}` : ""} (id: ${existing.id})`;
+        const datesChange = !!(checkInDT || checkOutDT);
+        const linkedOrders = datesChange ? await countLinkedStayOrders(businessId, existing.id) : 0;
+        const mayTouchOrder = args.sync_order !== false && ctx.hasScope("write:payments") && ctx.hasPermission(TENANT_PERMS.PAYMENTS_WRITE);
         if (args.dry_run) {
-          return dryRunResult(`תעודכן שהיית הפנסיון של ${who}:\n• ${changes.join("\n• ")}`);
+          const orderNote = linkedOrders > 0
+            ? `\nלשהייה מקושרת הזמנה כספית — ${mayTouchOrder ? "תעודכן גם היא (תאריכים וכמות לילות), אלא אם יש בה תשלום או חשבונית" : "לא תעודכן (sync_order=false או אין הרשאת תשלומים)"}.`
+            : "";
+          return dryRunResult(`תעודכן שהיית הפנסיון של ${who}:\n• ${changes.join("\n• ")}${orderNote}`);
         }
 
         const input: UpdateBoardingStayInput = {};
@@ -820,6 +828,18 @@ export function registerBoardingTools(server: McpServer, ctx: ToolCtx): void {
         if (args.checkin_notes) input.checkinNotes = args.checkin_notes;
         if (args.checkout_notes) input.checkoutNotes = args.checkout_notes;
         const stay = await updateBoardingStay(businessId, prisma, args.stay_id, input);
+
+        let orderLine = "";
+        if (linkedOrders > 0) {
+          if (mayTouchOrder) {
+            const sync = await syncStayOrderToDates(businessId, stay.id, { checkIn: existing.checkIn, checkOut: existing.checkOut }, { checkIn: stay.checkIn, checkOut: stay.checkOut });
+            orderLine = "\n" + sync.orders.map((o) => o.status === "updated"
+              ? `💳 ההזמנה הכספית עודכנה${o.fromUnits !== o.toUnits && o.fromUnits != null && o.toUnits != null ? ` (${o.fromUnits} → ${o.toUnits}, ₪${o.fromTotal} → ₪${o.toTotal})` : " (תאריכים)"} (order id: ${o.orderId})`
+              : `⚠ ההזמנה הכספית לא עודכנה — ${o.reason ?? "דרוש עדכון ידני"} (order id: ${o.orderId})`).join("\n");
+          } else {
+            orderLine = "\n⚠ לשהייה יש הזמנה כספית מקושרת שלא עודכנה — יש לעדכן אותה (update_order) או לשלוח שוב עם sync_order.";
+          }
+        }
 
         // Side effects — mirror PATCH /api/boarding/[id] (all awaited).
         if (args.status === "canceled") {
@@ -856,7 +876,7 @@ export function registerBoardingTools(server: McpServer, ctx: ToolCtx): void {
         const summary =
           `✅ עודכנה שהיית הפנסיון של ${who}:\n• ${changes.join("\n• ")}\n` +
           `מצב נוכחי: ${statusHe(stay.status)}${holdTag(stay)} | ${heDateTime(stay.checkIn)} → ${stay.checkOut ? heDateTime(stay.checkOut) : "פתוח"} (${nights} ${unitLabel(settings)})` +
-          `${stay.room ? ` | חדר ${safeField(stay.room.name, 30)}` : ""} (id: ${stay.id})`;
+          `${stay.room ? ` | חדר ${safeField(stay.room.name, 30)}` : ""} (id: ${stay.id})${orderLine}`;
         await auditLog(connectionId, "update_boarding_stay", params, "success", `updated boarding stay ${stay.id}`);
         return textResult(summary);
       } catch (e) {
