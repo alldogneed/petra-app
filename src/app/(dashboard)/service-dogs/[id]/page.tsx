@@ -53,13 +53,13 @@ import {
   Clock3,
   Download,
   ExternalLink,
+  Archive,
 } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
-import { defaultValidUntil,
+import {
   ADULT_TREATMENTS, PUPPY_TREATMENTS, getCellStatus, formatPlannedDisplay,
   getEmptyAdultPlan, getEmptyPuppyPlan,
-  VACCINATION_TYPES, buildVaccinationHistory,
-  type VaccinePlan, type VaccinePlanEntry, type VaccinationType,
+  type VaccinePlan, type VaccinePlanEntry,
 } from "@/lib/vaccine-plan";
 import {
   SERVICE_DOG_PHASES,
@@ -6714,6 +6714,7 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
   // Edit mode: draft of planned dates per treatment key → array of values
   const [isEditing, setIsEditing] = useState(false);
   const [editDrafts, setEditDrafts] = useState<Record<string, string[]>>({});
+  const [archiveOpen, setArchiveOpen] = useState(false);
 
   const { data: vaccinePlan, isLoading } = useQuery<VaccinePlan>({
     queryKey: ["vaccine-plan", dogId],
@@ -6761,6 +6762,31 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
       toast.success("טיפול עודכן");
     },
     onError: () => toast.error("שגיאה בעדכון"),
+  });
+
+  // "העבר לארכיון ופתח שנה חדשה" — the server archives only if the table is still that year.
+  const archiveMutation = useMutation({
+    mutationFn: async (year: number) => {
+      const r = await fetch(`/api/service-dogs/${dogId}/vaccine-plan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "archive_year", year }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error((d as { error?: string }).error || "שגיאה בהעברה לארכיון");
+      return d;
+    },
+    onSuccess: () => {
+      setArchiveOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["vaccine-plan", dogId] });
+      queryClient.invalidateQueries({ queryKey: ["service-dogs-vaccinations"] });
+      toast.success("הטבלה הועברה לארכיון ונפתחה שנה חדשה");
+    },
+    onError: (e: Error) => {
+      setArchiveOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["vaccine-plan", dogId] });
+      toast.error(e.message);
+    },
   });
 
   const notVaccinatedMutation = useMutation({
@@ -6881,7 +6907,6 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
           {savePlanMutation.isPending ? "יוצר..." : "צור תוכנית חיסונים"}
         </button>
       </div>
-      <VaccinationHistorySection dog={dog} dogId={dogId} vaccinePlan={vaccinePlan} />
       </div>
     );
   }
@@ -6930,6 +6955,15 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
                 <Pencil className="w-3.5 h-3.5" />
                 ערוך תוכנית
               </button>
+              {!effectiveIsPuppy && vaccinePlan?.adults && (
+                <button
+                  className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1"
+                  onClick={() => setArchiveOpen(true)}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  {`העבר לארכיון ופתח את ${vaccinePlan.adults.year + 1}`}
+                </button>
+              )}
               <Link
                 href="/service-dogs/vaccinations"
                 className="text-xs text-brand-600 hover:text-brand-700 flex items-center gap-1"
@@ -7203,202 +7237,96 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
         </div>
       )}
 
-      <VaccinationHistorySection dog={dog} dogId={dogId} vaccinePlan={vaccinePlan} />
+      {/* ── Archived adult years (סימבה 2/12/2026) ── */}
+      {!effectiveIsPuppy && (vaccinePlan?.adultsHistory?.length ?? 0) > 0 && (
+        <AdultYearsArchive years={vaccinePlan!.adultsHistory!} />
+      )}
+
+      <ConfirmDialog
+        open={archiveOpen}
+        title={`להעביר את ${vaccinePlan?.adults?.year ?? ""} לארכיון?`}
+        description={`הטבלה של ${vaccinePlan?.adults?.year ?? ""} תישמר בארכיון למטה (לצפייה בלבד), ותיפתח טבלה חדשה לשנת ${(vaccinePlan?.adults?.year ?? 0) + 1} עם אותם חודשים מתוכננים.`}
+        confirmLabel="העבר לארכיון"
+        loading={archiveMutation.isPending}
+        onConfirm={() => vaccinePlan?.adults && archiveMutation.mutate(vaccinePlan.adults.year)}
+        onCancel={() => setArchiveOpen(false)}
+      />
     </div>
   );
 }
 
-// ─── Vaccination history (DogHealth + every done plan dose) ───
+// ─── Archived adult years: read-only tables, newest first (סימבה 2/12/2026) ───
 
-function VaccinationHistorySection({
-  dog,
-  dogId,
-  vaccinePlan,
-}: {
-  dog: ServiceDogDetail;
-  dogId: string;
-  vaccinePlan: VaccinePlan | undefined;
-}) {
-  const queryClient = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const todayYmd = new Date().toISOString().split("T")[0];
-  // validUntil is filled automatically from the type + date (defaultValidUntil) until the
-  // user edits it by hand; "חשב אוטומטית" brings the automatic value back.
-  const [validTouched, setValidTouched] = useState(false);
-  const [form, setForm] = useState<{ type: VaccinationType; date: string; validUntil: string }>({
-    type: "rabies",
-    date: todayYmd,
-    validUntil: defaultValidUntil("rabies", todayYmd) ?? "",
-  });
-  const autoValid = (type: VaccinationType, date: string) => defaultValidUntil(type, date) ?? "";
-
-  const records = buildVaccinationHistory(
-    dog.pet.health as unknown as Record<string, unknown> | null,
-    vaccinePlan ?? null,
-  );
-  const ROWS = 10;
-  const visible = showAll ? records : records.slice(0, ROWS);
-
-  const addMutation = useMutation({
-    mutationFn: () =>
-      fetch(`/api/pets/${dog.pet.id}/health/renew-vaccine`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          vaccineType: form.type,
-          newDate: form.date,
-          ...(form.validUntil && { newValidUntil: form.validUntil }),
-        }),
-      }).then(async (r) => {
-        if (!r.ok) {
-          const err = await r.json().catch(() => null);
-          throw new Error(err?.error || "שגיאה ברישום");
-        }
-        return r.json();
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["service-dog-detail", dogId] });
-      queryClient.invalidateQueries({ queryKey: ["service-dogs-vaccinations"] });
-      setShowForm(false);
-      setValidTouched(false);
-      setForm({ type: form.type, date: todayYmd, validUntil: autoValid(form.type, todayYmd) });
-      toast.success("הרישום נוסף להיסטוריה");
-    },
-    onError: (e: Error) => toast.error(e.message || "שגיאה ברישום"),
-  });
-
-  const invalidRange = !!form.validUntil && !!form.date && form.validUntil < form.date;
-
+function AdultYearsArchive({ years }: { years: NonNullable<VaccinePlan["adultsHistory"]> }) {
+  const sorted = [...years].sort((a, b) => b.year - a.year);
   return (
-    <div className="card p-5">
-      <div className="flex items-center justify-between gap-2 mb-3">
-        <h3 className="font-semibold flex items-center gap-2">
-          <Clock3 className="w-4 h-4 text-sky-500" />
-          היסטוריית חיסונים וטיפולים
-          {records.length > 0 && (
-            <span className="text-xs font-normal text-petra-muted">({records.length})</span>
-          )}
-        </h3>
-        <button
-          className="btn-secondary text-xs flex items-center gap-1 py-1 px-2"
-          onClick={() => setShowForm((v) => !v)}
-        >
-          <Plus className="w-3 h-3" />
-          הוסף רישום
-        </button>
-      </div>
-
-      {showForm && (
-        <div className="mb-4 p-3 bg-slate-50 rounded-xl space-y-2">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div>
-              <label className="label text-xs">סוג *</label>
-              <select
-                className="input text-sm"
-                value={form.type}
-                onChange={(e) => {
-                  const type = e.target.value as VaccinationType;
-                  setForm({ ...form, type, validUntil: validTouched ? form.validUntil : autoValid(type, form.date) });
-                }}
-              >
-                {VACCINATION_TYPES.map((t) => (
-                  <option key={t.key} value={t.key}>{t.label}</option>
-                ))}
-              </select>
+    <div className="space-y-4 pt-2">
+      {sorted.map((y) => {
+        const sec = y as unknown as Record<string, VaccinePlanEntry[] | undefined>;
+        return (
+          <div key={y.year} className="space-y-3">
+            <div className="flex items-center gap-2">
+              <div className="h-px flex-1 bg-slate-100" />
+              <span className="text-xs font-medium text-petra-muted px-2 py-1 bg-slate-50 rounded-full border border-slate-100">
+                {`שנת ${y.year} — ארכיון`}
+              </span>
+              <div className="h-px flex-1 bg-slate-100" />
             </div>
-            <div>
-              <label className="label text-xs">תאריך *</label>
-              <input
-                className="input text-sm"
-                type="date"
-                lang="he"
-                max={todayYmd}
-                value={form.date}
-                onChange={(e) => {
-                  const date = e.target.value;
-                  setForm({ ...form, date, validUntil: validTouched ? form.validUntil : autoValid(form.type, date) });
-                }}
-              />
-            </div>
-            <div>
-              <label className="label text-xs">
-                בתוקף עד {validTouched ? "(ידני)" : "(מחושב אוטומטית)"}
-              </label>
-              <input
-                className="input text-sm"
-                type="date"
-                lang="he"
-                value={form.validUntil}
-                onChange={(e) => {
-                  setValidTouched(true);
-                  setForm({ ...form, validUntil: e.target.value });
-                }}
-              />
-              {validTouched && (
-                <button
-                  type="button"
-                  className="text-[11px] text-brand-600 hover:underline mt-0.5"
-                  onClick={() => {
-                    setValidTouched(false);
-                    setForm({ ...form, validUntil: autoValid(form.type, form.date) });
-                  }}
-                >
-                  חשב אוטומטית
-                </button>
-              )}
-            </div>
-          </div>
-          {invalidRange && <p className="text-xs text-red-500">תאריך התוקף חייב להיות אחרי תאריך הטיפול</p>}
-          <p className="text-[11px] text-petra-muted">
-            תאריך חדש יותר מהרישום האחרון מעדכן את &quot;תאריך אחרון&quot; בתיק הכלב; תאריך ישן נשמר בהיסטוריה בלבד. התוקף מחושב אוטומטית לפי סוג הטיפול (כלבת, משושה ושעלת: שנה · תילוע: חצי שנה · תולעת הפארק וקרציות: 3 חודשים) ואפשר לשנות אותו. כדי לתקן את התוקף של הרישום האחרון, רשמו אותו שוב עם אותו תאריך ותוקף אחר.
-          </p>
-          <div className="flex gap-2">
-            <button
-              className="btn-primary text-xs py-1.5 flex-1"
-              disabled={!form.date || invalidRange || addMutation.isPending}
-              onClick={() => addMutation.mutate()}
-            >
-              {addMutation.isPending ? "שומר..." : "הוסף"}
-            </button>
-            <button className="btn-secondary text-xs py-1.5" onClick={() => setShowForm(false)}>
-              ביטול
-            </button>
-          </div>
-        </div>
-      )}
-
-      {records.length === 0 ? (
-        <p className="text-xs text-petra-muted text-center py-4">עדיין לא נרשמו חיסונים או טיפולים</p>
-      ) : (
-        <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm" dir="rtl">
-              <thead>
-                <tr className="border-b border-slate-100 text-xs text-petra-muted">
-                  <th className="text-right font-semibold py-2 px-2">סוג</th>
-                  <th className="text-right font-semibold py-2 px-2">תאריך</th>
-                  <th className="text-right font-semibold py-2 px-2">בתוקף עד</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((r) => (
-                  <tr key={`${r.type}-${r.date}`} className="border-b border-slate-50 last:border-0">
-                    <td className="py-2 px-2 font-medium text-petra-text whitespace-nowrap">{r.label}</td>
-                    <td className="py-2 px-2 text-petra-text whitespace-nowrap">{formatDate(r.date)}</td>
-                    <td className="py-2 px-2 text-petra-muted whitespace-nowrap">{r.validUntil ? formatDate(r.validUntil) : "—"}</td>
+            <div className="card overflow-auto p-0 opacity-75">
+              <table className="w-full text-sm" dir="rtl">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-slate-50/50">
+                    <th className="text-right p-3 font-semibold text-petra-muted w-32 text-xs">טיפול</th>
+                    {ADULT_TREATMENTS.map((t) =>
+                      Array.from({ length: t.doses }, (_, i) => (
+                        <th key={`${y.year}-${t.key}-${i}`} className="text-center p-3 font-semibold text-petra-muted min-w-[100px] text-xs">
+                          {t.doses === 1 ? t.label : `${t.label} ${i + 1}`}
+                        </th>
+                      ))
+                    )}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  <tr className="border-b border-slate-50 bg-slate-50/30">
+                    <td className="p-3 text-xs font-medium text-petra-muted">חודש מתוכנן</td>
+                    {ADULT_TREATMENTS.map((t) =>
+                      Array.from({ length: t.doses }, (_, i) => {
+                        const e = sec[t.key]?.[i];
+                        return (
+                          <td key={`${y.year}-${t.key}-${i}-p`} className="p-2 text-center text-xs text-petra-muted">
+                            {e?.planned ? formatPlannedDisplay(e.planned) : <span className="text-slate-300">—</span>}
+                          </td>
+                        );
+                      })
+                    )}
+                  </tr>
+                  <tr className="border-b border-slate-50">
+                    <td className="p-3 font-medium text-petra-text text-xs">בוצע</td>
+                    {ADULT_TREATMENTS.map((t) =>
+                      Array.from({ length: t.doses }, (_, i) => {
+                        const e = sec[t.key]?.[i];
+                        return (
+                          <td key={`${y.year}-${t.key}-${i}-d`} className="p-2 text-center">
+                            {e?.done ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-lg border bg-green-50 text-green-700 border-green-200">
+                                ✓ {formatDate(e.done)}
+                              </span>
+                            ) : e?.notVaccinated ? (
+                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg border bg-orange-50 text-orange-700 border-orange-200">לא חוסן</span>
+                            ) : (
+                              <span className="text-slate-300 text-xs">—</span>
+                            )}
+                          </td>
+                        );
+                      })
+                    )}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-          {records.length > ROWS && (
-            <button className="mt-2 text-xs text-brand-600 hover:underline" onClick={() => setShowAll((v) => !v)}>
-              {showAll ? "הצג פחות" : `הצג הכל (${records.length})`}
-            </button>
-          )}
-        </>
-      )}
+        );
+      })}
     </div>
   );
 }

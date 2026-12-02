@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireBusinessAuth, isGuardError } from "@/lib/auth-guards";
 import { TENANT_PERMS, sessionHasTenantPermission } from "@/lib/permissions";
-import { buildAdultYearPlan, getEmptyPuppyPlan, type VaccinePlan, type VaccineSchedule } from "@/lib/vaccine-plan";
+import { buildAdultYearPlan, getEmptyPuppyPlan, ADULT_HISTORY_KEEP, type VaccinePlan, type VaccineSchedule } from "@/lib/vaccine-plan";
 
 /**
  * POST /api/service-dogs/vaccinations/apply-schedule
@@ -88,10 +88,12 @@ export async function POST(request: NextRequest) {
       } else {
         // Adult dog: rebuild adults plan with schedule, preserving done dates
         const prevAdults = currentPlan.adults ?? null;
-        const newAdults = buildAdultYearPlan(currentYear, schedule, prevAdults);
+        // A dog whose next year was already opened (archive button in December) keeps that year.
+        const targetYear = prevAdults && prevAdults.year > currentYear ? prevAdults.year : currentYear;
+        const newAdults = buildAdultYearPlan(targetYear, schedule, prevAdults);
 
         // Preserve done dates from existing plan
-        if (prevAdults && prevAdults.year === currentYear) {
+        if (prevAdults && prevAdults.year === targetYear) {
           const adultKeys = ["RABIES_BOOSTER", "DHPP_BOOSTER", "DEWORMING", "PARK_WORM", "FLEA_TICK"] as const;
           for (const key of adultKeys) {
             const existing = prevAdults[key] ?? [];
@@ -104,9 +106,9 @@ export async function POST(request: NextRequest) {
         }
 
         // Archive old year if different
-        if (prevAdults && prevAdults.year !== currentYear) {
+        if (prevAdults && prevAdults.year < targetYear) {
           const history = currentPlan.adultsHistory ?? [];
-          newPlan = { ...currentPlan, adults: newAdults, adultsHistory: [...history, prevAdults].slice(-3) };
+          newPlan = { ...currentPlan, adults: newAdults, adultsHistory: [...history, prevAdults].slice(-ADULT_HISTORY_KEEP) };
         } else {
           newPlan = { ...currentPlan, adults: newAdults };
         }

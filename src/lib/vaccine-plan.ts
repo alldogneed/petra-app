@@ -393,3 +393,22 @@ export function applyVaccinationRecord(
   });
   return out(true, curYmd, curValid, nextHistory);
 }
+
+// ─── Yearly archive of the adult plan (סימבה 2/12/2026) ─────────────────────────────────────────
+/** Archived adult years kept per dog (was 3 on the silent January renewal). */
+export const ADULT_HISTORY_KEEP = 10;
+
+/**
+ * "העבר לארכיון ופתח שנה חדשה": the current adult table goes to `adultsHistory` (read-only in the
+ * tab) and a new table opens for the next year, planned months carried over (buildAdultYearPlan),
+ * done dates empty. Returns null when there is no adult plan or it is not `expectedYear` anymore
+ * (a second click / another tab already archived it).
+ */
+export function archiveAdultYear(plan: VaccinePlan, expectedYear: number, schedule?: VaccineSchedule | null): VaccinePlan | null {
+  const current = plan.adults;
+  if (!current || current.year !== expectedYear) return null;
+  const history = [...(plan.adultsHistory ?? []).filter((h) => h.year !== current.year), current]
+    .sort((a, b) => a.year - b.year)
+    .slice(-ADULT_HISTORY_KEEP);
+  return { ...plan, adults: buildAdultYearPlan(current.year + 1, schedule, current), adultsHistory: history };
+}
