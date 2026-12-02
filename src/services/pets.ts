@@ -6,6 +6,7 @@
  */
 
 import { searchVariants } from "@/lib/text-variants";
+import { renameInPendingMessages } from "@/services/scheduled-message-rename";
 import type { PrismaClient } from "@prisma/client";
 import { ServiceError } from "./types";
 import {
@@ -270,6 +271,11 @@ export async function updatePet(businessId: string, db: DbClient, petId: string,
     data: updateData as any,
     include: { health: true, behavior: true },
   });
+
+  // Renamed → messages already queued (reminders, follow-ups…) carry the new name (נדב 1/12/2026).
+  if (petData.name !== undefined && petData.name.trim() && petData.name.trim() !== existing.name.trim()) {
+    await renameInPendingMessages(db, businessId, existing.customerId, existing.name, petData.name);
+  }
 
   if (neuteredSpayed !== undefined || neuteredSpayedDate !== undefined) {
     const healthData: Record<string, unknown> = {};

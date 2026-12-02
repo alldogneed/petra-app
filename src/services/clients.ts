@@ -9,6 +9,7 @@
  */
 
 import type { LeadAttribution } from "@/lib/lead-attribution";
+import { renameInPendingMessages } from "@/services/scheduled-message-rename";
 import { normalizeDealValue, describeDealValueChange } from "@/lib/lead-deal-value";
 import { localTimeToUtc } from "@/lib/slots";
 import type { PrismaClient } from "@prisma/client";
@@ -455,7 +456,7 @@ export async function updateCustomer(
   customerId: string,
   input: UpdateCustomerInput
 ) {
-  const existing = await db.customer.findFirst({ where: { id: customerId, businessId }, select: { id: true } });
+  const existing = await db.customer.findFirst({ where: { id: customerId, businessId }, select: { id: true, name: true } });
   if (!existing) throw new ServiceError("לקוח לא נמצא", "NOT_FOUND");
 
   // Whitelisted columns only. phoneNorm is NEVER taken from the caller — it is derived
@@ -511,7 +512,12 @@ export async function updateCustomer(
     throw new ServiceError("כתובת ארוכה מדי (מקסימום 500 תווים)", "VALIDATION");
   }
 
-  return db.customer.update({ where: { id: customerId, businessId }, data });
+  const updated = await db.customer.update({ where: { id: customerId, businessId }, data });
+  // Renamed → messages already queued carry the new name (נדב 1/12/2026).
+  if (typeof data.name === "string" && data.name.trim() && data.name.trim() !== existing.name.trim()) {
+    await renameInPendingMessages(db, businessId, customerId, existing.name, data.name);
+  }
+  return updated;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
