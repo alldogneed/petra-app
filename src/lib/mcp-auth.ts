@@ -5,7 +5,7 @@
 import crypto from "crypto";
 import prisma from "@/lib/prisma";
 import { isMcpAllowedBusiness } from "@/lib/mcp-allowlist";
-import { parsePermissionOverrides, type PermissionOverrides } from "@/lib/permissions";
+import { parsePermissionOverrides, hasTenantPermission, TENANT_PERMS, type PermissionOverrides } from "@/lib/permissions";
 
 const TOKEN_PREFIX = "petra_mcp_";
 const TOKEN_BYTES = 32;
@@ -69,14 +69,43 @@ export const MCP_PROFILE_LABELS: Record<string, string> = {
 export const MANAGER_DENIED_SCOPES = ["read:analytics", "write:payments", ADMIN_SCOPE];
 
 /**
- * Cap a scope list by the minter's tenant role. owner / platform admin → unchanged;
- * manager → minus MANAGER_DENIED_SCOPES; anything else (staff/volunteer/unknown) → read-only.
- * Applied at mint time AND at every token validation (so a demoted user's token shrinks).
+ * A manager may hold a MANAGER_DENIED_SCOPES entry only when the owner's permission matrix lets
+ * them do the same thing in Petra (גבעת הכלבים 2/12/2026 — a manager with payment rights could
+ * record payments on screen but not through Claude):
+ * - write:payments ⇔ PAYMENTS_WRITE (manager default, like POST/PATCH /api/payments)
+ * - read:analytics ⇔ FINANCE_SUMMARY (off for managers unless the owner grants it — revenue totals)
+ * - admin:destructive ⇔ an EXPLICIT owner grant of CRITICAL_DELETE (never by role default)
  */
-export function capScopesForRole(scopes: string[], role: string | null | undefined, isPlatformAdmin = false): string[] {
+export function managerMayHoldScope(scope: string, overrides: PermissionOverrides | null | undefined): boolean {
+  if (scope === "write:payments") return hasTenantPermission("manager", TENANT_PERMS.PAYMENTS_WRITE, overrides);
+  if (scope === "read:analytics") return hasTenantPermission("manager", TENANT_PERMS.FINANCE_SUMMARY, overrides);
+  if (scope === ADMIN_SCOPE) return overrides?.[TENANT_PERMS.CRITICAL_DELETE] === true;
+  return false;
+}
+
+/**
+ * Cap a scope list by the minter's tenant role. owner / platform admin → unchanged;
+ * manager → minus MANAGER_DENIED_SCOPES unless `managerMayHoldScope` (owner's overrides);
+ * anything else (staff/volunteer/unknown) → read-only.
+ * Applied at mint time AND at every token validation (so a demoted user's token shrinks and a
+ * revoked grant takes effect on the next request).
+ */
+export function capScopesForRole(
+  scopes: string[],
+  role: string | null | undefined,
+  isPlatformAdmin = false,
+  overrides: PermissionOverrides | null = null,
+): string[] {
   if (isPlatformAdmin || role === "owner") return scopes;
-  if (role === "manager") return scopes.filter((s) => !MANAGER_DENIED_SCOPES.includes(s));
+  if (role === "manager") return scopes.filter((s) => !MANAGER_DENIED_SCOPES.includes(s) || managerMayHoldScope(s, overrides));
   return scopes.filter((s) => s.startsWith("read:"));
+}
+
+/** Scopes a connection may carry: its profile's set when it has one (so a grant the owner adds later applies without reconnecting), else what was stored. */
+export function connectionBaseScopes(stored: string[], profile: string | null | undefined): string[] {
+  return profile && Object.prototype.hasOwnProperty.call(MCP_PROFILES, profile) && Array.isArray(MCP_PROFILES[profile])
+    ? MCP_PROFILES[profile]
+    : stored;
 }
 
 /** Default token lifetime for new connections. */
@@ -115,7 +144,7 @@ export async function validateMcpToken(raw: string, opts: { touch?: boolean } = 
   const hash = hashToken(raw);
   const conn = await prisma.mcpConnection.findFirst({
     where: { tokenHash: hash, revokedAt: null },
-    select: { id: true, businessId: true, scopes: true, createdByUserId: true, expiresAt: true, accessExpiresAt: true },
+    select: { id: true, businessId: true, scopes: true, profile: true, createdByUserId: true, expiresAt: true, accessExpiresAt: true },
   });
 
   if (!conn) return null;
@@ -146,7 +175,7 @@ export async function validateMcpToken(raw: string, opts: { touch?: boolean } = 
       // A platform admin is owner-level everywhere (mirrors requireBusinessAuth impersonation).
       minterRole = isPlatformAdmin ? "owner" : membership.role;
       minterOverrides = isPlatformAdmin ? null : parsePermissionOverrides(membership.permissionOverrides);
-      conn.scopes = capScopesForRole(conn.scopes, minterRole, isPlatformAdmin);
+      conn.scopes = capScopesForRole(connectionBaseScopes(conn.scopes, conn.profile), minterRole, isPlatformAdmin, minterOverrides);
     } else {
       // No membership row: only an active platform admin (impersonation minting) may keep the token.
       const admin = await prisma.platformUser.findUnique({

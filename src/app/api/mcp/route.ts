@@ -162,7 +162,7 @@ function buildServer(businessId: string, connectionId: string, rawScopes: string
   // Grandfather historical full sets, then re-cap by the minter's CURRENT role
   // (legacy rows without a minter stay owner-level — we can't know who made them).
   const scopes = minterRole
-    ? capScopesForRole(effectiveScopes(rawScopes), minterRole)
+    ? capScopesForRole(effectiveScopes(rawScopes), minterRole, false, minterOverrides)
     : effectiveScopes(rawScopes).filter((s) => s !== ADMIN_SCOPE);
   const hasScope = (s: string) => scopes.includes(s);
   /** Deny a tool call whose connection lacks the required scope (audited). */
