@@ -2,8 +2,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireBusinessAuth, isGuardError } from "@/lib/auth-guards";
-import { buildAdultYearPlan, ADULT_TREATMENTS, PUPPY_TREATMENTS, planKeyToVaccinationType, defaultValidUntil, toYmd, type VaccinePlan, type VaccineSchedule } from "@/lib/vaccine-plan";
-import { renewVaccine } from "@/services/pets";
+import { buildAdultYearPlan, archiveAdultYear, ADULT_HISTORY_KEEP, ADULT_TREATMENTS, PUPPY_TREATMENTS, type VaccinePlan, type VaccineSchedule } from "@/lib/vaccine-plan";
 
 // ─── helpers ───
 
@@ -89,11 +88,11 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       dirty = true;
     }
 
-    // Auto-renewal: if adults plan exists but is from a previous year, archive and generate new year
-    if (plan.adults && plan.adults.year !== currentYear) {
+    // Auto-renewal: an adult plan from a PAST year is archived and a new year opens. A plan for a
+    // later year (opened early with "העבר לארכיון ופתח שנה חדשה" in December) is left alone.
+    if (plan.adults && plan.adults.year < currentYear) {
       const history = plan.adultsHistory ?? [];
-      // Only keep last 3 years to avoid unbounded growth
-      const updatedHistory = [...history, plan.adults].slice(-3);
+      const updatedHistory = [...history, plan.adults].slice(-ADULT_HISTORY_KEEP);
       const newAdults = buildAdultYearPlan(currentYear, schedule, plan.adults);
       plan = { ...plan, adults: newAdults, adultsHistory: updatedHistory };
       dirty = true;
@@ -129,9 +128,12 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     });
     if (!dog) return NextResponse.json({ error: "כלב לא נמצא" }, { status: 404 });
 
+    // The archive is never edited from the client — keep the stored years whatever the body says.
+    const storedHistory = ((dog.vaccinePlan as VaccinePlan) || {}).adultsHistory;
+    const toSave: VaccinePlan = storedHistory ? { ...vaccinePlan, adultsHistory: storedHistory } : vaccinePlan;
     const updated = await prisma.serviceDogProfile.update({
       where: { id: params.id },
-      data: { vaccinePlan: vaccinePlan as object },
+      data: { vaccinePlan: toSave as object },
       select: { vaccinePlan: true },
     });
 
@@ -168,6 +170,32 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     if (isGuardError(authResult)) return authResult;
 
     const body = await request.json();
+
+    // "העבר לארכיון ופתח שנה חדשה" (סימבה 2/12/2026): the adult table of `year` → archive, next year opens.
+    if (body?.action === "archive_year") {
+      const year = Number(body.year);
+      if (!Number.isInteger(year)) return NextResponse.json({ error: "שנה לא תקינה" }, { status: 400 });
+      const [dogRow, biz] = await Promise.all([
+        prisma.serviceDogProfile.findFirst({
+          where: { id: params.id, businessId: authResult.businessId },
+          select: { id: true, vaccinePlan: true, updatedAt: true },
+        }),
+        prisma.business.findUnique({ where: { id: authResult.businessId }, select: { sdSettings: true } }),
+      ]);
+      if (!dogRow) return NextResponse.json({ error: "כלב לא נמצא" }, { status: 404 });
+      const sd = biz?.sdSettings as { vaccinationSchedule?: VaccineSchedule; vaccinationScheduleEnabled?: boolean } | null;
+      const schedule = sd?.vaccinationScheduleEnabled && sd?.vaccinationSchedule ? sd.vaccinationSchedule : null;
+      const next = archiveAdultYear((dogRow.vaccinePlan as VaccinePlan) || {}, year, schedule);
+      if (!next) return NextResponse.json({ error: `שנת ${year} כבר הועברה לארכיון` }, { status: 409 });
+      // Conditional write: a concurrent save / second click in between → 409, nothing lost.
+      const res = await prisma.serviceDogProfile.updateMany({
+        where: { id: dogRow.id, businessId: authResult.businessId, updatedAt: dogRow.updatedAt },
+        data: { vaccinePlan: next as object },
+      });
+      if (res.count === 0) return NextResponse.json({ error: "התוכנית השתנתה בינתיים — רעננו ונסו שוב" }, { status: 409 });
+      return NextResponse.json(next);
+    }
+
     const { planType, treatmentKey, index, doneDate, notVaccinated } = body as {
       planType: "adults" | "puppies";
       treatmentKey: string;
@@ -213,25 +241,6 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       where: { id: params.id },
       data: { vaccinePlan: newPlan as object },
     });
-
-    // Mirror a done dose into DogHealth (*LastDate when newer, else *History) so
-    // the dog's vaccination history keeps it even after the plan year rolls over
-    // or the checkbox is cleared. Undo never deletes history. Best effort.
-    const healthType = planKeyToVaccinationType(treatmentKey);
-    if (healthType && doneDate && notVaccinated === undefined && toYmd(doneDate)) {
-      try {
-        // Automatic valid-until from the type's default interval (manual override: the
-        // history section's "הוסף רישום" with the same date updates it).
-        const doneYmd = toYmd(doneDate)!;
-        await renewVaccine(authResult.businessId, prisma, dog.petId, {
-          vaccineType: healthType,
-          newDate: doneDate,
-          newValidUntil: defaultValidUntil(healthType, doneYmd) ?? undefined,
-        });
-      } catch (e) {
-        console.error("vaccine-plan POST: DogHealth history sync failed", e);
-      }
-    }
 
     // Sync medical protocol dueDate to next planned date from annual schedule
     if (dog.medicalProtocols.length > 0) {
