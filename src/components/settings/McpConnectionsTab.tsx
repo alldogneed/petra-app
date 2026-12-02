@@ -439,7 +439,7 @@ export function McpConnectionsTab() {
                 <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg p-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
                   <p className="text-xs text-amber-800 leading-relaxed">
-                    כמנהל, חיבורים שתיצור לא יכללו: אנליטיקה/הכנסות, רישום תשלומים ומחיקות (נדרש בעלים)
+                    כמנהל, החיבור יכלול רק מה שמותר לך בפטרה: תשלומים לפי הרשאת התשלומים, דוחות הכנסות ופעולות בלתי הפיכות רק אם הבעלים פתחו לך אותם
                   </p>
                 </div>
               )}

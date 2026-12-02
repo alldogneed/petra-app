@@ -11,7 +11,7 @@ import {
 import { isMcpAllowedUser, isMcpAllowedBusiness, isInternalTestEmail } from "@/lib/mcp-allowlist";
 import { hasFeatureWithOverrides } from "@/lib/feature-flags";
 import { normalizeTier } from "@/lib/feature-flags";
-import { hasTenantPermission, TENANT_PERMS } from "@/lib/permissions";
+import { hasTenantPermission, TENANT_PERMS, parsePermissionOverrides } from "@/lib/permissions";
 
 /** GET /api/mcp/connections — list all MCP connections for the business */
 export async function GET(request: NextRequest) {
@@ -152,7 +152,7 @@ export async function POST(request: NextRequest) {
     // Cap by the minter's tenant role (manager loses analytics/payments/destructive;
     // platform admin / owner keep everything).
     const requestedScopes = MCP_PROFILES[profile];
-    const scopes = capScopesForRole(requestedScopes, membershipRole, isPlatformAdmin);
+    const scopes = capScopesForRole(requestedScopes, membershipRole, isPlatformAdmin, parsePermissionOverrides(callerMembership?.permissionOverrides));
     const scopesCapped = scopes.length < requestedScopes.length;
 
     // Check limit: max 10 active connections per business

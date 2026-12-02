@@ -26,6 +26,7 @@ import {
   hashToken,
   MCP_PROFILES,
   capScopesForRole,
+  connectionBaseScopes,
 } from "@/lib/mcp-auth";
 import { isMcpAllowedUser, isMcpAllowedBusiness, isInternalTestEmail } from "@/lib/mcp-allowlist";
 import { hasFeatureWithOverrides } from "@/lib/feature-flags";
@@ -662,7 +663,7 @@ export async function checkConsentGates(
   ) {
     return { ok: false, error: "פרופיל גישה לא תקין", status: 400 };
   }
-  const scopes = capScopesForRole(MCP_PROFILES[profile], membershipRole, isPlatformAdmin);
+  const scopes = capScopesForRole(MCP_PROFILES[profile], membershipRole, isPlatformAdmin, overrides);
 
   const limit = await connectionLimitError(businessId, session.user.id, new Date());
   if (limit) return { ok: false, error: limit, status: 400 };
@@ -774,7 +775,7 @@ async function verifyGrantHolder(
   userId: string,
   businessId: string,
   opts: { grantCreatedAt?: Date; now?: Date } = {}
-): Promise<{ role: string | null; isPlatformAdmin: boolean }> {
+): Promise<{ role: string | null; isPlatformAdmin: boolean; overrides: PermissionOverrides | null }> {
   if (opts.grantCreatedAt) {
     const now = opts.now ?? new Date();
     if (now.getTime() >= grantHardExpiry(opts.grantCreatedAt).getTime()) {
@@ -825,7 +826,11 @@ async function verifyGrantHolder(
     throw new OAuthGrantError("invalid_grant", "העסק אינו בבטא של עוזרי AI");
   }
 
-  return { role: isPlatformAdmin ? "owner" : membership?.role ?? null, isPlatformAdmin };
+  return {
+    role: isPlatformAdmin ? "owner" : membership?.role ?? null,
+    isPlatformAdmin,
+    overrides: isPlatformAdmin ? null : parsePermissionOverrides(membership?.permissionOverrides),
+  };
 }
 
 /** Enforce limit #9 at creation: revoke the user's own LRU OAuth connections as needed. */
@@ -912,7 +917,7 @@ export async function exchangeAuthCode(input: {
 
   // Re-verify the grantor NOW (membership may have changed since consent).
   const holder = await verifyGrantHolder(row.userId, row.businessId);
-  const scopes = capScopesForRole(row.scopes, holder.role, holder.isPlatformAdmin);
+  const scopes = capScopesForRole(row.scopes, holder.role, holder.isPlatformAdmin, holder.overrides);
 
   await makeRoomForConnection(row.businessId, row.userId, now);
 
@@ -977,6 +982,7 @@ export async function refreshAccessToken(input: {
       id: true,
       businessId: true,
       scopes: true,
+      profile: true,
       oauthClientId: true,
       createdByUserId: true,
       revokedAt: true,
@@ -1019,7 +1025,7 @@ export async function refreshAccessToken(input: {
     grantCreatedAt: conn.createdAt,
     now,
   });
-  const scopes = capScopesForRole(conn.scopes, holder.role, holder.isPlatformAdmin);
+  const scopes = capScopesForRole(connectionBaseScopes(conn.scopes, conn.profile), holder.role, holder.isPlatformAdmin, holder.overrides);
 
   const access = generateMcpToken();
   const refresh = generateRefreshToken();

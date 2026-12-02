@@ -12,7 +12,7 @@
  *
  * Every write tool supports idempotency_key (retry-safe) and dry_run (preview, no DB write).
  * Tenant isolation: every query is scoped by ctx.businessId (never from args).
- * ADMIN_SCOPE (admin:destructive) is owner-only — manager-minted tokens never carry it (capScopesForRole).
+ * ADMIN_SCOPE (admin:destructive): owner, or a manager the owner explicitly granted CRITICAL_DELETE (capScopesForRole → managerMayHoldScope).
  */
 import { TENANT_PERMS } from "@/lib/permissions";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
