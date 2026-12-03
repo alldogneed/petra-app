@@ -117,7 +117,7 @@ async function sendNudge(conv: Conv, messages: NudgeMessage[], anchorId: string)
   ).map((r) => r.text);
   // Item 42: the voice-note reminder is Hebrew — not in a conversation in another language.
   const userTexts = messages.filter((m) => m.role === "user").map(customerWords).filter((t): t is string => !!t);
-  if (detectLanguage(userTexts) !== "he") used.push(VOICE_NUDGE);
+  if (detectLanguage(userTexts, { botTexts: messages.filter((m) => m.role === "assistant").map((m) => m.text), botFreeTexts: messages.filter((m) => m.role === "assistant" && m.kind === "text").map((m) => m.text) }) !== "he") used.push(VOICE_NUDGE);
   // Item 43 (Mina 13/11): someone who asked to talk on the phone is not offered a voice note.
   if (userTexts.some((t) => asksForPhoneCall(t))) used.push(VOICE_NUDGE);
   const text = pickNudge(await typedFirstName(conv, messages), used, anchorId);
@@ -145,7 +145,8 @@ async function closePartial(conv: Conv, messages: NudgeMessage[], anchorId: stri
   const when = await closingWhenNow(conv.businessId);
   // closingWhenNow = "after_holiday" or the callbackSlot phrase ("בהקדם" while open, "מחר בבוקר"…).
   const phrase = when === "after_holiday" ? partialCallbackPhrase(new Date(), true) : when === "after_shabbat" ? "אחרי השבת" : when === "soon" ? "בהקדם" : when;
-  const lang = detectLanguage(userWords);
+  // Item 46: also by the language the bot itself was answering in (free replies only).
+  const lang = detectLanguage(userWords, { botTexts: messages.filter((m) => m.role === "assistant").map((m) => m.text), botFreeTexts: messages.filter((m) => m.role === "assistant" && m.kind === "text").map((m) => m.text) });
   const text = lang === "he" ? partialClosingText({ firstName, gender: style.gender, phrase, seed: conv.id }) : partialClosingIn(lang, phrase, firstName);
   // Outside the 24h window WhatsApp allows no free text: the rep still gets everything below.
   const sent = botMayReply({ status: "active", lastInboundAt: conv.lastInboundAt }) ? await sendBotText(conv, text, PARTIAL_CLOSE_KIND) : false;

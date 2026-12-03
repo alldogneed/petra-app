@@ -279,7 +279,7 @@ export function isGenericFirstMessage(text: string): boolean {
  */
 export function enforceOpening(isFirstReply: boolean, firstUserText: string, reply: string): string {
   if (!isFirstReply || !reply.trim()) return reply;
-  if (isBareGreeting(firstUserText)) return OPENING_LINE;
+  if (isBareGreeting(firstUserText) || isLinkOnly(firstUserText)) return OPENING_LINE;
   // Item 42: Meta's canned ad text ("I'm interested. Can I learn more?") says nothing either.
   if (isGenericFirstMessage(firstUserText) || isNeutralCannedText(firstUserText)) return POLITE_OPENING;
   // A bite in the first message: no "מה קורה?" before a serious answer.
@@ -287,5 +287,19 @@ export function enforceOpening(isFirstReply: boolean, firstUserText: string, rep
   if (reply.trimStart().startsWith(greeting)) return reply;
   // The model greeted in its own words ("היי, כאן AllDog 🙂 …") → drop that greeting, use Or's.
   const rest = reply.trim().replace(/^(היי|הי|שלום|אהלן)[ ,!]*[^\n]{0,25}?AllDog[ !,.]*🙂?\s*/u, "").trim();
-  return rest ? `${greeting}\n\n${rest}` : greeting;
+  // Item 46 (1953, 2/12: "היי, מה קורה? כאן צוות AllDog 🙂" + "היי, מה קורה?"): a bare greeting the
+  // model wrote on its own lines is not sent after Or's greeting.
+  const body = rest
+    .split("\n")
+    .filter((l) => !l.trim() || !(isBareGreeting(l) || /^(?:היי|הי|שלום|אהלן)[\s,!]*(?:מה\s+(?:קורה|נשמע|שלומך))?[\s?!.🙂]*$/u.test(l.trim())))
+    .join("\n")
+    .trim();
+  if (!body) return greeting === OPENING_GREETING ? OPENING_LINE : greeting;
+  return `${greeting}\n\n${body}`;
+}
+
+/** A first message that is only a link (a YouTube short, a post) says nothing about the dog. */
+export function isLinkOnly(text: string): boolean {
+  const t = text.trim();
+  return !!t && /^(?:https?:\/\/\S+\s*)+$/iu.test(t);
 }

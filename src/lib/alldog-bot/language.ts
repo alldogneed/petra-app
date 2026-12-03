@@ -67,12 +67,33 @@ export function languageOfText(text: string): BotLang | null {
  * The conversation's language: the customer's newest message that clearly has one; default Hebrew.
  * Canned ad / site texts never decide it.
  */
-export function detectLanguage(customerTexts: string[]): BotLang {
+export function detectLanguage(customerTexts: string[], opts: { botTexts?: string[]; botFreeTexts?: string[] } = {}): BotLang {
+  // botTexts = everything the bot sent (to spot an echo); botFreeTexts = its own free replies (the fallback).
+  const botTexts = opts.botTexts ?? [];
+  const free = opts.botFreeTexts ?? [];
   for (let i = customerTexts.length - 1; i >= 0; i--) {
+    // Item 46 (9621, 30/11): a customer who pastes the bot's own Hebrew message back is not writing Hebrew.
+    if (echoesBot(customerTexts[i], botTexts)) continue;
     const l = languageOfText(customerTexts[i]);
     if (l) return l;
   }
+  // Nothing decisive from the customer (Meta's canned English, "?"): the language the bot's last
+  // free reply was written in — the conversation is already running in it.
+  for (let i = free.length - 1; i >= 0; i--) {
+    const l = languageOfText(free[i]);
+    if (l) return l;
+  }
   return "he";
+}
+
+const wordsOf = (t: string) => t.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+
+/** The customer's message is (mostly) the bot's own words pasted back. Pure — tested. */
+export function echoesBot(text: string, botTexts: string[]): boolean {
+  const words = wordsOf(text);
+  if (words.length < 6 || !botTexts.length) return false;
+  const bot = new Set(botTexts.flatMap(wordsOf));
+  return words.filter((w) => bot.has(w)).length / words.length >= 0.7;
 }
 
 // ─── Fixed lines per language ────────────────────────────────────────────────

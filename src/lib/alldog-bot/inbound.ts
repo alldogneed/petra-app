@@ -726,7 +726,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   ref.gender = style.gender;
   ref.transitionSent = rows.some((r) => r.role === "assistant" && isTransitionText(r.text));
   // Item 42 (Or, 6/11): the conversation follows the customer's language.
-  const lang: BotLang = detectLanguage(userWords);
+  const lang: BotLang = detectLanguage(userWords, { botTexts: rows.filter((r) => r.role === "assistant").map((r) => r.text), botFreeTexts: rows.filter((r) => r.role === "assistant" && r.kind === "text").map((r) => r.text) });
   // An attack / bite was described → no "מעולה" in the closing (item 29c).
   ref.serious = isSeriousIncident(userWords);
   // Item 39 update: the breed the owner gave (lead pet notes "גזע: …"), an earlier photo in this conversation, a breed-guess question.
@@ -1413,7 +1413,7 @@ async function conversationLanguage(conversationId: string): Promise<BotLang> {
       })
     ).reverse()
   );
-  return detectLanguage(rows.filter((r) => r.role === "user").map(customerWords).filter((t): t is string => !!t));
+  return detectLanguage(rows.filter((r) => r.role === "user").map(customerWords).filter((t): t is string => !!t), { botTexts: rows.filter((r) => r.role === "assistant").map((r) => r.text), botFreeTexts: rows.filter((r) => r.role === "assistant" && r.kind === "text").map((r) => r.text) });
 }
 
 /**
