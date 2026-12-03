@@ -320,14 +320,58 @@ export function parseAttributionLine(text: string): ParsedAttribution {
 
 // ─── Stop requests ───────────────────────────────────────────────────────────
 
-const STOP_EXACT = new Set(["די", "די כבר", "די תודה", "תעצור", "תעצרי", "תעצרו", "עצור", "stop", "סטופ", "תפסיק", "תפסיקו"]);
-const STOP_CONTAINS = [/לא\s+מעוניי(ן|נת|נים)/u, /תפסיק(ו)?\s+לשלוח/u, /תעצר(ו|י)?\s+(את\s+)?(ה)?בוט/u, /אל\s+תשלח(ו)?\s+לי/u];
+const STOP_EXACT = new Set([
+  "די", "די כבר", "די תודה", "תעצור", "תעצרי", "תעצרו", "עצור", "stop", "סטופ", "תפסיק", "תפסיקו",
+  // Item 45 (אדם, 2–3/12): a bare refusal is a stop too.
+  "לא רוצה", "אני לא רוצה", "לא צריך", "לא צריכה", "לא תודה", "עזוב", "עזבו", "עזבי", "סתום", "סתמי", "שתוק", "הסר", "הסירו", "ביטול",
+  "לא רלוונטי", "לא רלוונטי יותר", "כבר לא רלוונטי", "זה לא רלוונטי", "זה כבר לא רלוונטי",
+]);
+const STOP_CONTAINS = [
+  /לא\s+מעוניי(ן|נת|נים)/u, /תפסיק(ו)?\s+לשלוח/u, /תעצר(ו|י)?\s+(את\s+)?(ה)?בוט/u, /אל\s+תשלח(ו)?\s+לי/u,
+  // Item 45: "תסגור את הפנייה", "הפנייה לא רלוונטית / לא חשובה יותר", "זה לא משנה אני לא רוצה",
+  // "תפסיק לשאול", "דייייי", insults and threats — the bot goes quiet and a person takes over.
+  /(?:תסגר|תסגור|תסגרי|תסגרו|לסגור|סגור|סגרו|תבטל|תבטלו|לבטל)\s+(?:לי\s+)?את\s+ה?(?:פנייה|פניה|בקשה|ליד|טופס)/u,
+  /(?:ה?פנייה|ה?פניה)\s+(?:כבר\s+)?לא\s+(?:רלוונטי|רלוונטית|חשוב|חשובה|אקטואלי|אקטואלית)/u,
+  /(?:^|\s)(?:זה\s+)?לא\s+משנה\s+(?:אני\s+)?לא\s+רוצה/u,
+  /(?:אני\s+)?לא\s+רוצה\s+(?:ש(?:י|ת)חזרו|שיתקשרו|יותר|את\s+זה|כלום|שום\s+דבר)/u,
+  /תפסיק(?:ו|י)?\s+(?:כבר\s+)?(?:לשאול|לכתוב|להציק|עם\s+ה?שאלות)/u,
+  /(?:^|\s)די{2,}(?:\s|$)/u,
+  /(?:^|\s)(?:סתום|סתמי|שתוק|מפגר|מפגרת|אידיוט|דביל)(?:\s|$)/u,
+  /(?:אהרוג|יהרוג|ארצח|אתבע|אתלונן)/u,
+  /אל\s+ת(?:חזרו|תקשרו|פנו|כתבו)\s+אלי/u,
+  /(?:תורידו|תוריד|תמחקו|תמחק|הסירו|תסירו|תסיר)\s+אותי/u,
+];
 
-/** "תעצור", "די", "לא מעוניין" (and close variants) → stop. "די" only as the whole message. */
+/**
+ * "תעצור", "די", "לא מעוניין", "תסגור את הפנייה", "לא רלוונטי" (and close variants) → stop.
+ * "די" only as the whole message. A description of the dog ("לא מפסיק לנבוח") is never a stop.
+ */
 export function isStopRequest(text: string): boolean {
   const norm = text.replace(/[!.,?…🙏🙂\s]+/gu, " ").trim().toLowerCase();
   if (STOP_EXACT.has(norm)) return true;
   return STOP_CONTAINS.some((re) => re.test(norm));
+}
+
+/** Item 45: the one confirmation a customer gets when he asks to close — then the bot is silent. */
+export const STOP_CONFIRMATION = "סגרתי את הפנייה, לא נפנה אליך יותר. אם תרצה עזרה בהמשך, אפשר לכתוב לנו פה";
+
+/**
+ * Item 45: "לא אוכל" / "לא יכול עכשיו" as the WHOLE message answers "can you write here?" — it is
+ * "I can't", never "the dog doesn't eat" (אדם 2/12 got a vet tip). Pure — tested.
+ */
+export function declinesToWrite(text: string): boolean {
+  const norm = text.replace(/[!.,?…🙏🙂\s]+/gu, " ").trim();
+  return /^(?:לא\s+)?(?:אני\s+)?לא\s+(?:אוכל|יכול|יכולה|נוח|זמין|זמינה)(?:\s+(?:עכשיו|כרגע|לכתוב|לדבר|היום))?$/u.test(norm);
+}
+/** The one answer to it — no question follows. */
+export const DECLINE_ACK = "אין בעיה, הנציגה תחזור בטלפון";
+
+/**
+ * Item 45: a reply that says the request is closed / no more questions must never be followed by
+ * a question (the code appended "איך קוראים לכלב?" to "סגרתי את הפנייה" seven times). Pure — tested.
+ */
+export function saysNoMoreQuestions(reply: string): boolean {
+  return /סגרתי\s+את\s+ה?פנייה|ה?פנייה\s+סגורה|לא\s+(?:אשאל|שולח|אשלח|נפנה|אפנה)\s+(?:יותר|עוד|שום)|אין\s+יותר\s+שאלות|(?:אף\s+אחד\s+)?לא\s+יחזר(?:ו|ור)\s+אלי|לא\s+צריך\s+לחזור\s+אלי/u.test(reply);
 }
 
 // ─── Silence rules ───────────────────────────────────────────────────────────

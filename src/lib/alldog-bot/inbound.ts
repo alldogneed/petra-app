@@ -60,6 +60,10 @@ import {
   isVoiceFailed,
   isWithin24hWindow,
   isStopRequest,
+  STOP_CONFIRMATION,
+  declinesToWrite,
+  DECLINE_ACK,
+  saysNoMoreQuestions,
   MEDIA_REPLY,
   IMAGE_NOTE,
   MORE_PHOTOS_NOTE,
@@ -334,7 +338,16 @@ async function ingestMessage(
 
   if (cls.kind === "text" && isStopRequest(text) && conv.status !== "stopped") {
     await prisma.waBotConversation.update({ where: { id: conv.id }, data: { status: "stopped", stoppedAt: new Date() } });
-    if (conv.leadId) await addLeadCallLog(conv.leadId, "[וואטסאפ · בוט] הלקוח ביקש להפסיק את השיחה עם הבוט").catch(() => {});
+    if (conv.leadId) {
+      await addLeadCallLog(conv.leadId, `[וואטסאפ · בוט] הלקוח ביקש לסגור / להפסיק: "${text.replace(/\s+/g, " ").slice(0, 200)}". הבוט הפסיק לכתוב לו. לבדוק לפני שחוזרים אליו`).catch(() => {});
+    }
+    // Item 45: ONE confirmation, then silence (the status is already "stopped" — nothing else can follow).
+    const wamid = await sendText(phone, STOP_CONFIRMATION).catch(() => null);
+    if (wamid) {
+      await prisma.waBotMessage
+        .create({ data: { conversationId: conv.id, role: "assistant", kind: "stop_confirmation", text: STOP_CONFIRMATION, waMessageId: wamid } })
+        .catch(() => {});
+    }
     console.log(`${LOG} ${maskPhone(phone)} asked to stop — conversation stopped`);
     return null;
   }
@@ -846,8 +859,12 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   // Item 42 (9703 / 8040, 2 & 5/11): a reply before the closing ends with a question — otherwise no
   // reminder goes out and the customer is left with nothing to answer. The question = the first
   // basic still missing (never one the bot asked in its last messages).
+  // Item 45: "לא אוכל" (= I can't write now) gets one fixed line and no question.
+  const declined = !handoffMode && !closed && batchWords.length > 0 && batchWords.every((t) => declinesToWrite(t));
+  if (declined) text = DECLINE_ACK;
   const askNext =
     !handoffMode && !closed && !executor.closing && !result.handedOff && !minor && !ref.serious && !guideToSend &&
+    !declined && !saysNoMoreQuestions(text) &&
     !batchWords.every((t) => isThanksOrBye(t))
       ? await nextMissingQuestion(conv.businessId, conv.phone, lang, userWords, priorBotTexts, known.city)
       : null;
