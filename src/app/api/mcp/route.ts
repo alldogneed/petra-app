@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
  * Isolation: businessId is derived exclusively from the token — never from the request.
  */
 
+import { expandShortIds } from "@/lib/mcp/short-ids";
 import { TRAFFIC_SOURCES, TRAFFIC_SOURCE_LABELS, PAGE_TYPES, normalizeAttributionInput, formatAttributionLine } from "@/lib/lead-attribution";
 import { MAX_DEAL_VALUE, formatIls } from "@/lib/lead-deal-value";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -158,6 +159,20 @@ function buildServer(businessId: string, connectionId: string, rawScopes: string
     name: "petra",
     version: "1.0.0",
   });
+
+  // Every tool (here and in src/lib/mcp/*) receives full ids: a short id / on-screen order
+  // number in an id argument is expanded first when it matches exactly one record of this
+  // business (src/lib/mcp/short-ids.ts).
+  const registerTool = server.tool.bind(server) as (...a: unknown[]) => unknown;
+  (server as unknown as { tool: (...a: unknown[]) => unknown }).tool = (...a: unknown[]) => {
+    const last = a.length - 1;
+    const handler = a[last];
+    if (typeof handler === "function") {
+      a[last] = async (args: unknown, extra: unknown) =>
+        (handler as (x: unknown, y: unknown) => unknown)(await expandShortIds(businessId, args), extra);
+    }
+    return registerTool(...a);
+  };
 
   // Grandfather historical full sets, then re-cap by the minter's CURRENT role
   // (legacy rows without a minter stay owner-level — we can't know who made them).
