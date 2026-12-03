@@ -11,10 +11,13 @@ export const EXPECTED_MCP_ERROR_PATTERNS: readonly string[] = [
   "לא נמצא", // also "לא נמצאה"
   "החדר מלא",
   "כבר קיים",
+  "כבר קיימ", // "כבר קיימת" (medial מ — "כבר קיים" ends with a final ם and never matched it)
   "שדה חובה",
   "לא תקין",
   "לא צוין",
   "מתנגש",
+  "התנגשות", // calendar clash in create/update_appointment
+  "יש תשלום", // order / stay with a paid or pending payment can't be rewritten
 ];
 
 export function isExpectedMcpError(message: string | null | undefined): boolean {
