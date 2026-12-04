@@ -193,6 +193,38 @@ export function stripAccessToken(u: string): string {
   }
 }
 
+/** Max lead ids echoed in one run's response (the response is kept in net._http_response). */
+export const RUN_IDS_LIMIT = 20;
+
+export interface RunLeadId {
+  id: string;
+  createdTime: string | null;
+}
+
+/**
+ * What Meta returned this run, for diagnosis — lead id + Meta created_time only (no name, no phone).
+ * newIds = returned ids that were not in LeadIntake before this run.
+ */
+export function summarizeRunIds(leads: GraphLead[], existingIds: Iterable<string>): { ids: RunLeadId[]; newIds: string[] } {
+  const known = new Set(existingIds);
+  const ids = leads
+    .filter((l) => !!l.id)
+    .map((l) => ({ id: String(l.id), createdTime: typeof l.created_time === "string" ? l.created_time : null }));
+  return {
+    ids: ids.slice(0, RUN_IDS_LIMIT),
+    newIds: ids.filter((x) => !known.has(x.id)).map((x) => x.id).slice(0, RUN_IDS_LIMIT),
+  };
+}
+
+async function existingExternalIds(externalIds: string[]): Promise<string[]> {
+  if (!externalIds.length) return [];
+  const found = await prisma.leadIntake.findMany({
+    where: { provider: META_LEAD_PROVIDER, externalId: { in: externalIds } },
+    select: { externalId: true },
+  });
+  return found.map((f) => f.externalId);
+}
+
 /** Store new rows; rows that came in earlier without answers (webhook) get them filled in. */
 async function storeRows(rows: NonNullable<ReturnType<typeof toIntakeRow>>[]): Promise<number> {
   if (!rows.length) return 0;
@@ -267,6 +299,10 @@ export interface PollResult {
   skipped?: "disabled" | "not_configured";
   fetched?: number;
   stored?: number;
+  /** Lead ids (+ Meta created_time) Graph returned this run — no name / phone. */
+  ids?: RunLeadId[];
+  /** Of those, the ids not in LeadIntake before this run. */
+  newIds?: string[];
   error?: string;
   watchdog?: "ok" | "alerted" | "no_reference" | "not_due";
   tokenCheck?: "ok" | "alerted" | "not_due" | "unavailable";
@@ -297,6 +333,8 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
     const ctx = { businessId: config.businessId, formId: config.formId, status: initialIntakeStatus(), testPhones: readEnv("ALLDOG_META_TEST_PHONES"), pageId: readEnv("ALLDOG_META_PAGE_ID") ?? null };
     const rows = leads.map((l) => toIntakeRow(l, ctx)).filter((r): r is NonNullable<typeof r> => !!r);
     result.fetched = leads.length;
+    const before = await existingExternalIds(rows.map((r) => r.externalId));
+    Object.assign(result, summarizeRunIds(leads, before));
     result.stored = await storeRows(rows);
     // Success: the "last success" marker lives 15 min.
     await releaseClaim(OK_MARKER);
