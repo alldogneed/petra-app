@@ -79,6 +79,7 @@ const PUBLIC_ROUTES = new Set([
   "webhooks/lead",
   "webhooks/whatsapp-status",
   "webhooks/alldog-whatsapp",   // AllDog bot — HMAC X-Hub-Signature-256 (ALLDOG_WA_APP_SECRET)
+  "webhooks/alldog-meta-leads", // AllDog Meta Lead Ads — HMAC X-Hub-Signature-256 (ALLDOG_WA_APP_SECRET, same app), store-only
   "webhooks/alldog-voice/start", // AllDog voice agent — Bearer ALLDOG_VOICE_AGENT_SECRET (verifyVoiceAgentSecret)
   "webhooks/alldog-voice/init",  // ElevenLabs conversation-initiation webhook — same secret (verifyVoiceInitSecret); without it only empty values go back
   "webhooks/alldog-voice/book",
