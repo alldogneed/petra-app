@@ -727,6 +727,17 @@ model Lead {
   pageType         String?   // service | guide | area | tool | home
   // Manual deal value ("ערך עסקה", ILS). NOT revenue — see src/lib/lead-deal-value.ts
   dealValue        Float?
+  // AllDog Meta Lead Ads flow (prisma/meta_lead_intake.sql). Suggested score / lost reason — a person confirms.
+  problem                 String?   // the form's "what bothers you" answer
+  startTimeframe          String?   // the form's "when to start" answer
+  heatScore               String?   // hot | warm | cold (suggested, rule-based)
+  heatReason              String?   // one sentence explaining heatScore
+  suggestedLostReasonCode String?   // from LOST_REASON_CODES, confirmed by the rep
+  firstBotMessageAt       DateTime?
+  firstReplyAt            DateTime?
+  scoredAt                DateTime?
+  callBookedAt            DateTime?
+  callHeldAt              DateTime?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -2720,6 +2731,33 @@ model WaBotMessage {
   conversation WaBotConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   @@index([conversationId, createdAt])
+}
+
+/// AllDog — Meta Lead Ads notifications (prisma/meta_lead_intake.sql). Stored before Meta gets 200.
+model LeadIntake {
+  id           String    @id @default(uuid())
+  businessId   String
+  provider     String    // "meta"
+  externalId   String    // Meta leadgen_id
+  leadId       String?
+  pageId       String?
+  formId       String?
+  adId         String?
+  adsetId      String?
+  campaignId   String?
+  answersJson  Json?
+  consentGiven Boolean?
+  consentAt    DateTime?
+  isTest       Boolean   @default(false)
+  testPhone    Boolean   @default(false)
+  status       String    @default("received") // received | skipped | created | merged | failed
+  attempts     Int       @default(0)
+  lastError    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  @@unique([provider, externalId])
+  @@index([businessId, status])
 }
 
 model WhatsAppConnection {

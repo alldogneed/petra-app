@@ -12,7 +12,7 @@ import { allDogBusinessId } from "@/lib/alldog/config";
 
 export type AllDogFailureKind =
   | "bot_reply" | "wa_send" | "transcription" | "webhook" | "call_summary" | "bot_summary"
-  | "voice_agent" | "voice_summary";
+  | "voice_agent" | "voice_summary" | "meta_leads";
 
 export const FAILURE_KIND_TITLES: Record<AllDogFailureKind, string> = {
   bot_reply: "הבוט לא הצליח לענות ללקוח",
@@ -23,6 +23,7 @@ export const FAILURE_KIND_TITLES: Record<AllDogFailureKind, string> = {
   bot_summary: "סיכום שיחת הבוט בוואטסאפ נכשל",
   voice_agent: "הסוכן הקולי (אלירן) נתקל בתקלה",
   voice_summary: "סיכום שיחה קולית (אלירן) נכשל",
+  meta_leads: "קליטת לידים ממטה נכשלה",
 };
 
 /** One alert per kind per 30 minutes. */
