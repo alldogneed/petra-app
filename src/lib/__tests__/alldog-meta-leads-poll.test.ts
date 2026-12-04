@@ -24,6 +24,8 @@ import {
   fetchAllLeads,
   shouldAlertNoLeads,
   stripAccessToken,
+  summarizeRunIds,
+  RUN_IDS_LIMIT,
   tokenExpiryProblem,
   toIntakeRow,
 } from "@/lib/alldog/meta-leads/poll";
@@ -250,4 +252,42 @@ describe("shouldAlertNoLeads (48h)", () => {
   it("real lead 49h ago → yes", () => expect(shouldAlertNoLeads(new Date("2026-12-08T11:00:00Z"), null, now)).toBe(true));
   it("no real lead, first row 3 days ago → yes", () => expect(shouldAlertNoLeads(null, new Date("2026-12-07T12:00:00Z"), now)).toBe(true));
   it("nothing stored → cannot tell", () => expect(shouldAlertNoLeads(null, null, now)).toBe(false));
+});
+
+describe("summarizeRunIds (diagnosis, 4.12)", () => {
+  const NEW_TEST_LEAD = {
+    id: "1485344393532162",
+    created_time: "2026-12-04T14:56:18+0000",
+    field_data: [
+      { name: "שם_מלא", values: ["בדיקה פטרה"] },
+      { name: "מספר_טלפון", values: ["+972500000000"] },
+    ],
+  };
+
+  it("returns id + created_time only, never name or phone", () => {
+    const r = summarizeRunIds([NEW_TEST_LEAD], []);
+    expect(r.ids).toEqual([{ id: "1485344393532162", createdTime: "2026-12-04T14:56:18+0000" }]);
+    expect(r.newIds).toEqual(["1485344393532162"]);
+    const json = JSON.stringify(r);
+    expect(json).not.toContain("בדיקה");
+    expect(json).not.toContain("972500000000");
+  });
+
+  it("an id already in LeadIntake is listed but not new", () => {
+    const r = summarizeRunIds([STAGE_A_TEST_LEAD, NEW_TEST_LEAD], ["1274091158380271"]);
+    expect(r.ids.map((x) => x.id)).toEqual(["1274091158380271", "1485344393532162"]);
+    expect(r.newIds).toEqual(["1485344393532162"]);
+  });
+
+  it("only known ids → newIds empty (Meta re-sent what we have)", () => {
+    expect(summarizeRunIds([STAGE_A_TEST_LEAD], ["1274091158380271"]).newIds).toEqual([]);
+  });
+
+  it("skips leads without id, missing created_time → null, capped", () => {
+    expect(summarizeRunIds([{ created_time: "x" }, { id: "1" }], []).ids).toEqual([{ id: "1", createdTime: null }]);
+    const many = Array.from({ length: RUN_IDS_LIMIT + 5 }, (_, i) => ({ id: String(i) }));
+    const r = summarizeRunIds(many, []);
+    expect(r.ids).toHaveLength(RUN_IDS_LIMIT);
+    expect(r.newIds).toHaveLength(RUN_IDS_LIMIT);
+  });
 });
