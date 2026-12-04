@@ -102,9 +102,13 @@ describe("decideMetaLead", () => {
   });
 
   it("active lead → merge; message allowed (send-time checks decide), never a task", () => {
-    const d = decideMetaLead({ ...base, hasActiveLead: true, existingCustomerId: "c1" });
+    const d = decideMetaLead({ ...base, hasActiveLead: true });
     expect(d.action).toBe("merge");
     expect(d.noWaReason).toBeNull();
+    // An existing customer never gets the bot, merged or not.
+    const c = decideMetaLead({ ...base, hasActiveLead: true, existingCustomerId: "c1" });
+    expect(c.noWaReason).toBe("existing_customer");
+    expect(c.task).toBeNull();
     expect(decideMetaLead({ ...base, hasActiveLead: true, consentGiven: false }).task).toBeNull();
   });
 

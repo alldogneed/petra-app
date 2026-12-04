@@ -20,14 +20,15 @@ import {
   META_LEAD_SOURCE,
   META_PROCESS_MAX_ATTEMPTS,
   META_PROCESSING_STATUS,
+  META_STALE_PROCESSING_MS,
   META_TEST_LEAD_SOURCE,
   decideMetaLead,
   isClaimable,
   isMetaLeadsWaEnabled,
   metaAttribution,
   metaJournalText,
+  metaIntakeRef,
   metaLeadName,
-  type MetaDecision,
 } from "@/lib/alldog/meta-leads/process-rules";
 
 const LOG = "[alldog-meta-process]";
@@ -46,7 +47,13 @@ interface IntakeRow {
   testPhone: boolean;
   campaignId: string | null;
   leadId: string | null;
+  createdAt: Date;
 }
+
+const INTAKE_SELECT = {
+  id: true, businessId: true, externalId: true, status: true, attempts: true, updatedAt: true,
+  sourceCreatedAt: true, answersJson: true, consentGiven: true, isTest: true, testPhone: true, campaignId: true, leadId: true, createdAt: true,
+} as const;
 
 function answersOf(row: IntakeRow): { parsed: ParsedMetaAnswers | null; isOrganic: boolean | null } {
   const a = (row.answersJson ?? {}) as { parsed?: ParsedMetaAnswers; isOrganic?: boolean | null };
@@ -78,11 +85,16 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   const lookupPhone = mobile ?? rawPhone;
   const businessId = row.businessId;
 
-  const active = lookupPhone ? (await resolveLeadForContact(businessId, lookupPhone, now)).active : null;
-  const customer = lookupPhone && !active
-    ? ((await import("@/services/clients")).findCustomersByPhone(businessId, prisma, lookupPhone).catch(() => []) as Promise<Array<{ id: string }>>)
-    : Promise.resolve([] as Array<{ id: string }>);
-  const existingCustomerId = (await customer)[0]?.id ?? null;
+  // A retry after an earlier attempt already made / found the lead: reuse it, never a second one.
+  const linked = row.leadId
+    ? await prisma.lead.findFirst({ where: { id: row.leadId, businessId }, select: { id: true, createdAt: true } })
+    : null;
+  const linkedCreatedHere = !!linked && linked.createdAt.getTime() >= row.createdAt.getTime() - 1000;
+  const active = !linked && lookupPhone ? (await resolveLeadForContact(businessId, lookupPhone, now)).active : null;
+  // The customer check runs always — an existing customer never gets the bot, merged or not.
+  const existingCustomerId = lookupPhone
+    ? ((await (await import("@/services/clients")).findCustomersByPhone(businessId, prisma, lookupPhone).catch(() => [])) as Array<{ id: string }>)[0]?.id ?? null
+    : null;
 
   const decision = decideMetaLead({
     isTest: row.isTest,
@@ -92,7 +104,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
     sourceCreatedAt: row.sourceCreatedAt,
     processedAt: now,
     existingCustomerId,
-    hasActiveLead: !!active,
+    hasActiveLead: linked ? !linkedCreatedHere : !!active,
     waEnabled: isMetaLeadsWaEnabled(),
   });
   const source = decision.test ? META_TEST_LEAD_SOURCE : META_LEAD_SOURCE;
@@ -102,11 +114,10 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
 
   let leadId: string;
   let created: boolean;
-  if (row.leadId) {
-    // A retry after the lead was already made (a later step failed): only the remaining steps run.
-    return retryAfterLead(row, row.leadId, decision, parsed, mobile, now);
-  }
-  if (lookupPhone) {
+  if (linked) {
+    leadId = linked.id;
+    created = linkedCreatedHere;
+  } else if (lookupPhone) {
     ({ leadId, created } = await upsertLeadFromContact({
       businessId,
       phone: lookupPhone,
@@ -123,8 +134,8 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
     leadId = lead.id;
     created = true;
   }
-  // Link the intake row right away: a crash after this point never creates a second lead.
-  await prisma.leadIntake.update({ where: { id: row.id }, data: { leadId } });
+  // Link the intake row right away: a later failure retries with this lead, never a second one.
+  if (!linked) await prisma.leadIntake.update({ where: { id: row.id }, data: { leadId } });
 
   // The form's answers: set on a new lead, fill only empty fields on a merged one.
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { area: true, problem: true, startTimeframe: true } });
@@ -134,41 +145,41 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   if (facts.startTimeframe && (created || !lead?.startTimeframe)) patch.startTimeframe = facts.startTimeframe;
   if (Object.keys(patch).length) await prisma.lead.update({ where: { id: leadId }, data: patch });
 
-  await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test }));
-
+  // Journal + task: once per intake row, also across retries.
+  const ref = metaIntakeRef(row.externalId);
+  const journaled = await prisma.callLog.findFirst({ where: { leadId, summary: { contains: ref } }, select: { id: true } });
+  if (!journaled) {
+    await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref }));
+  }
   if (created && decision.task) {
-    await createRacheliTask(businessId, leadId, {
-      title: decision.task.title,
-      description: [parsed.fullName, rawPhone, facts.area, facts.problem, facts.startTimeframe].filter(Boolean).join(" · ") || undefined,
-      priority: decision.task.priority,
-    });
+    const tasked = await prisma.task.findFirst({ where: { businessId, relatedEntityType: "LEAD", relatedEntityId: leadId, description: { contains: ref } }, select: { id: true } });
+    if (!tasked) {
+      await createRacheliTask(businessId, leadId, {
+        title: decision.task.title,
+        description: [[parsed.fullName, rawPhone, facts.area, facts.problem, facts.startTimeframe].filter(Boolean).join(" · "), ref].filter(Boolean).join("\n"),
+        priority: decision.task.priority,
+      });
+    }
   }
 
-  await scheduleIfAllowed(row, leadId, decision, parsed, mobile, now);
+  // Unique per intake row ("meta-lead:<intakeId>") → a retry never queues a second message.
+  if (!decision.noWaReason && mobile) {
+    const { scheduleMetaFirstMessage } = await import("@/lib/alldog/meta-leads/first-message");
+    const sch = await scheduleMetaFirstMessage({
+      businessId,
+      leadId,
+      intakeId: row.id,
+      waId: toWaId(mobile),
+      mobile,
+      firstName: firstNameOf(parsed.fullName),
+      problem: parsed.problem,
+      test: decision.test,
+      processedAt: now,
+    });
+    if (sch.status === "failed") throw new Error("schedule_failed");
+    if (sch.status === "skipped") console.log(`${LOG} intake ${row.externalId}: first message skipped — ${sch.reason}`);
+  }
   return created ? "created" : "merged";
-}
-
-async function scheduleIfAllowed(row: IntakeRow, leadId: string, decision: MetaDecision, parsed: ParsedMetaAnswers, mobile: string | null, now: Date) {
-  if (decision.noWaReason || !mobile) return;
-  const { scheduleMetaFirstMessage } = await import("@/lib/alldog/meta-leads/first-message");
-  const s = await scheduleMetaFirstMessage({
-    businessId: row.businessId,
-    leadId,
-    intakeId: row.id,
-    waId: toWaId(mobile),
-    mobile,
-    firstName: firstNameOf(parsed.fullName),
-    problem: parsed.problem,
-    test: decision.test,
-    processedAt: now,
-  });
-  if (s.status === "failed") throw new Error("schedule_failed");
-  if (s.status === "skipped") console.log(`${LOG} intake ${row.externalId}: first message skipped — ${s.reason}`);
-}
-
-async function retryAfterLead(row: IntakeRow, leadId: string, decision: MetaDecision, parsed: ParsedMetaAnswers, mobile: string | null, now: Date): Promise<"created" | "merged"> {
-  await scheduleIfAllowed(row, leadId, decision, parsed, mobile, now);
-  return decision.action === "create" ? "created" : "merged";
 }
 
 async function giveUp(row: IntakeRow, error: string) {
@@ -195,6 +206,32 @@ async function giveUp(row: IntakeRow, error: string) {
   if (rep) await prisma.task.update({ where: { id: task.id }, data: { assigneeUserId: rep } }).catch(() => {});
 }
 
+/** A run that crashed / timed out on the LAST attempt leaves "processing" at the cap → give up loudly. */
+async function giveUpStuck(businessId: string, now: Date) {
+  try {
+    const stuck = await prisma.leadIntake.findMany({
+      where: {
+        provider: META_LEAD_PROVIDER,
+        businessId,
+        status: META_PROCESSING_STATUS,
+        attempts: { gte: META_PROCESS_MAX_ATTEMPTS },
+        updatedAt: { lt: new Date(now.getTime() - META_STALE_PROCESSING_MS) },
+      },
+      take: 10,
+      select: INTAKE_SELECT,
+    });
+    for (const row of stuck) {
+      const r = await prisma.leadIntake.updateMany({
+        where: { id: row.id, status: META_PROCESSING_STATUS, attempts: row.attempts },
+        data: { status: LEAD_INTAKE_STATUS.failed, lastError: "stuck in processing (run crashed or timed out)" },
+      });
+      if (r.count === 1) await giveUp(row, "stuck in processing").catch((e) => console.error(`${LOG} give-up failed:`, e));
+    }
+  } catch (err) {
+    console.error(`${LOG} stuck check failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
 export interface ProcessResult {
   skipped?: "disabled" | "not_configured";
   claimed: number;
@@ -218,20 +255,19 @@ export async function processMetaIntakes(opts: { now?: Date; limit?: number } = 
         businessId,
         status: { in: [LEAD_INTAKE_STATUS.received, LEAD_INTAKE_STATUS.failed, META_PROCESSING_STATUS] },
         attempts: { lt: META_PROCESS_MAX_ATTEMPTS },
-        // Rows from the (off) webhook have no answers until the poll fills them.
-        sourceCreatedAt: { not: null },
+        // Rows from the (off) webhook have no answers until the poll fills them. A row WITH answers
+        // but without Meta's created_time is processed (and treated as late).
+        NOT: { answersJson: { equals: Prisma.DbNull } },
       },
       orderBy: { createdAt: "asc" },
       take: 50,
-      select: {
-        id: true, businessId: true, externalId: true, status: true, attempts: true, updatedAt: true,
-        sourceCreatedAt: true, answersJson: true, consentGiven: true, isTest: true, testPhone: true, campaignId: true, leadId: true,
-      },
+      select: INTAKE_SELECT,
     });
   } catch (err) {
     console.error(`${LOG} list failed:`, err instanceof Error ? err.message : err);
     return out;
   }
+  await giveUpStuck(businessId, now);
   for (const row of candidates.filter((r) => isClaimable(r, now)).slice(0, opts.limit ?? 20)) {
     if (!(await claim(row))) continue;
     out.claimed++;

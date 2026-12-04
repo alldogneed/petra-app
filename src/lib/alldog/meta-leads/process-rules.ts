@@ -129,7 +129,8 @@ export function decideMetaLead(i: MetaDecisionInput, lateMs: number = LATE_CAPTU
   const test = i.isTest || i.testPhone;
   const late = isLateCapture(i.sourceCreatedAt, i.processedAt, lateMs);
   const action: MetaDecision["action"] = i.hasActiveLead ? "merge" : "create";
-  const existingCustomer = action === "create" && !!i.existingCustomerId;
+  // An existing customer never gets the bot — new lead or merged (Or: customer rule before merge).
+  const existingCustomer = !!i.existingCustomerId;
 
   let noWaReason: MetaNoWaReason | null = null;
   if (test && !i.testPhone) noWaReason = "test_not_listed";
@@ -176,8 +177,13 @@ export interface MetaFormFacts {
   startTimeframe: string | null;
 }
 
+/** Marker of one intake row in the journal / task — makes them idempotent across retries. */
+export function metaIntakeRef(externalId: string): string {
+  return `מזהה ליד במטה: ${externalId}`;
+}
+
 /** The journal line on the lead (new or merged). */
-export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolean; noWaReason: MetaNoWaReason | null; test: boolean }): string {
+export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolean; noWaReason: MetaNoWaReason | null; test: boolean; ref?: string }): string {
   const d = opts.at.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const facts = [
     f.area ? `אזור: ${f.area}` : null,
@@ -190,6 +196,7 @@ export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolea
     f.area === "אזור אחר" ? "לבדיקת אזור" : null,
     opts.late ? META_LATE_LABEL : null,
     opts.noWaReason && opts.noWaReason !== "late" ? `לא נשלח וואטסאפ אוטומטי: ${META_NO_WA_LABELS[opts.noWaReason]}` : null,
+    opts.ref ?? null,
   ].filter(Boolean).join("\n");
 }
 

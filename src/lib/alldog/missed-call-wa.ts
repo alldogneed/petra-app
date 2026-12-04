@@ -88,7 +88,7 @@ async function formLeadMessageSince(conversationId: string, now: Date): Promise<
     where: {
       conversationId,
       role: "system",
-      kind: { in: ["form_lead_sent", "form_lead_sending"] },
+      kind: { in: ["form_lead_sent", "form_lead_sending", "meta_lead_sent", "meta_lead_sending", "meta_lead_status_handled"] },
       createdAt: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
     },
     select: { id: true },
