@@ -728,6 +728,7 @@ model Lead {
   // Manual deal value ("ערך עסקה", ILS). NOT revenue — see src/lib/lead-deal-value.ts
   dealValue        Float?
   // AllDog Meta Lead Ads flow (prisma/meta_lead_intake.sql). Suggested score / lost reason — a person confirms.
+  area                    String?   // the form's area answer, readable (prisma/meta_lead_poll.sql)
   problem                 String?   // the form's "what bothers you" answer
   startTimeframe          String?   // the form's "when to start" answer
   heatScore               String?   // hot | warm | cold (suggested, rule-based)
@@ -2745,6 +2746,7 @@ model LeadIntake {
   adId         String?
   adsetId      String?
   campaignId   String?
+  sourceCreatedAt DateTime? // the lead's created_time at Meta (prisma/meta_lead_poll.sql)
   answersJson  Json?
   consentGiven Boolean?
   consentAt    DateTime?
@@ -2758,6 +2760,7 @@ model LeadIntake {
 
   @@unique([provider, externalId])
   @@index([businessId, status])
+  @@index([provider, formId, sourceCreatedAt])
 }
 
 model WhatsAppConnection {
