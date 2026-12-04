@@ -14,7 +14,7 @@
  * User AllDog-Leads token itself, not a derived Page token — entered by Or in Vercel, never logged,
  * never stored in the DB; minimum permissions, verified 4.12: leads_retrieval, pages_show_list,
  * pages_read_engagement, ads_read, pages_manage_ads — without the last the pull fails with 100/33), ALLDOG_META_LEAD_FORM_ID,
- * ALLDOG_BUSINESS_ID, ALLDOG_META_TEST_PHONES, ALLDOG_META_GRAPH_VERSION (default v23.0).
+ * ALLDOG_META_PAGE_ID (stored on each row, like the webhook's page_id), ALLDOG_BUSINESS_ID, ALLDOG_META_TEST_PHONES, ALLDOG_META_GRAPH_VERSION (default v23.0).
  *
  * Failures:
  *   token expired / revoked / missing permission (Graph 190, 102, 10, 200–299) → alert now
@@ -128,7 +128,7 @@ export interface GraphLead {
  * One Graph lead → LeadIntake row data. ad / adset / campaign ids may be missing (organic, test,
  * or no access to Or's personal ad account) — they are optional everywhere.
  */
-export function toIntakeRow(lead: GraphLead, ctx: { businessId: string; formId: string; status: string; testPhones?: string }) {
+export function toIntakeRow(lead: GraphLead, ctx: { businessId: string; formId: string; status: string; testPhones?: string; pageId?: string | null }) {
   if (!lead.id) return null;
   const answers = parseMetaAnswers(lead.field_data, lead.custom_disclaimer_responses);
   const sourceCreatedAt = parseMetaTime(lead.created_time);
@@ -137,6 +137,7 @@ export function toIntakeRow(lead: GraphLead, ctx: { businessId: string; formId: 
     businessId: ctx.businessId,
     provider: META_LEAD_PROVIDER,
     externalId: String(lead.id),
+    pageId: ctx.pageId || null,
     formId: lead.form_id || ctx.formId,
     adId: lead.ad_id || null,
     adsetId: lead.adset_id || null,
@@ -293,7 +294,7 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
       select: { sourceCreatedAt: true },
     });
     const leads = await fetchAllLeads(buildLeadsUrl(config, computeSince(newest?.sourceCreatedAt ?? null, now)), config.token, opts.fetchFn);
-    const ctx = { businessId: config.businessId, formId: config.formId, status: initialIntakeStatus(), testPhones: readEnv("ALLDOG_META_TEST_PHONES") };
+    const ctx = { businessId: config.businessId, formId: config.formId, status: initialIntakeStatus(), testPhones: readEnv("ALLDOG_META_TEST_PHONES"), pageId: readEnv("ALLDOG_META_PAGE_ID") ?? null };
     const rows = leads.map((l) => toIntakeRow(l, ctx)).filter((r): r is NonNullable<typeof r> => !!r);
     result.fetched = leads.length;
     result.stored = await storeRows(rows);

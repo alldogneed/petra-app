@@ -157,6 +157,10 @@ describe("toIntakeRow", () => {
     expect(toIntakeRow(realLead(), { ...ctx, testPhones: "054-1234567" })).toMatchObject({ isTest: true, testPhone: true });
   });
   it("no id → null", () => expect(toIntakeRow({ created_time: "x" }, ctx)).toBeNull());
+  it("page id from ALLDOG_META_PAGE_ID; absent → null", () => {
+    expect(toIntakeRow(realLead(), { ...ctx, pageId: "843100185744141" })!.pageId).toBe("843100185744141");
+    expect(toIntakeRow(realLead(), ctx)!.pageId).toBeNull();
+  });
 });
 
 describe("since / url", () => {
