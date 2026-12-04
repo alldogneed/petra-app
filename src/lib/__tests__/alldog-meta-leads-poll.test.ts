@@ -215,6 +215,15 @@ describe("fetchAllLeads", () => {
     expect(calls[1].url).not.toContain("access_token");
     expect(calls.every((c) => c.auth === "Bearer TOKEN")).toBe(true);
   });
+  it("cursors without next = one page (System User run, 4.12)", async () => {
+    const fetchFn = jest.fn(async () => json(200, { data: [STAGE_A_TEST_LEAD], paging: { cursors: { before: "B", after: "A" } } }));
+    const leads = await fetchAllLeads("u", "T", fetchFn as unknown as typeof fetch);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(leads).toHaveLength(1);
+    const row = toIntakeRow(leads[0], { businessId: "B1", formId: "F", status: "skipped" })!;
+    expect(row).toMatchObject({ adId: null, adsetId: null, campaignId: null, isTest: true, consentGiven: true });
+    expect(row.answersJson.platform).toBeNull();
+  });
   it("missing pages_manage_ads (100/33) → GraphError auth", async () => {
     const fetchFn = async () => json(400, { error: { code: 100, error_subcode: 33, message: "Unsupported get request." } });
     await expect(fetchAllLeads("u", "T", fetchFn as unknown as typeof fetch)).rejects.toMatchObject({ kind: "auth", code: 100 });
