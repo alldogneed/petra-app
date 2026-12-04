@@ -24,6 +24,7 @@ import {
   fetchAllLeads,
   shouldAlertNoLeads,
   stripAccessToken,
+  tokenExpiryProblem,
   toIntakeRow,
 } from "@/lib/alldog/meta-leads/poll";
 
@@ -162,6 +163,10 @@ describe("since / url", () => {
   const now = new Date("2026-12-05T12:00:00Z");
   it("newest − 15 min", () => expect(computeSince(new Date("2026-12-05T11:00:00Z"), now).toISOString()).toBe("2026-12-05T10:45:00.000Z"));
   it("first run → 7 days back", () => expect(computeSince(null, now).toISOString()).toBe("2026-11-28T12:00:00.000Z"));
+  it("url asks for consent + ad fields", () => {
+    const u = new URL(buildLeadsUrl({ formId: "F1", version: "v23.0" }, new Date()));
+    expect(u.searchParams.get("fields")!.split(",")).toEqual(expect.arrayContaining(["custom_disclaimer_responses", "field_data", "ad_id", "campaign_id", "is_organic"]));
+  });
   it("url has the time filter and no token", () => {
     const u = new URL(buildLeadsUrl({ formId: "F1", version: "v23.0" }, new Date("2026-12-04T13:00:00Z")));
     expect(u.pathname).toBe("/v23.0/F1/leads");
@@ -179,6 +184,22 @@ describe("classifyGraphError", () => {
   ])("%s / %s → %s", (status, code, kind) => expect(classifyGraphError(status as number, { code: code as number | undefined })).toBe(kind));
 });
 
+describe("classifyGraphError — 100/33 (pull without pages_manage_ads, 4.12)", () => {
+  it("100 / 33 → auth (alert now)", () => expect(classifyGraphError(400, { code: 100, error_subcode: 33 })).toBe("auth"));
+  it("100 without subcode 33 → other", () => expect(classifyGraphError(400, { code: 100, error_subcode: 2018 })).toBe("other"));
+});
+
+describe("tokenExpiryProblem (daily debug_token)", () => {
+  const now = new Date("2026-12-05T12:00:00Z");
+  const sec = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
+  it("never expires (0) → fine", () => expect(tokenExpiryProblem({ is_valid: true, expires_at: 0, data_access_expires_at: 0 }, now)).toBeNull());
+  it("expires in 30 days → fine", () => expect(tokenExpiryProblem({ is_valid: true, expires_at: sec("2027-01-04T12:00:00Z") }, now)).toBeNull());
+  it("expires in 5 days → warn", () => expect(tokenExpiryProblem({ is_valid: true, expires_at: sec("2026-12-10T12:00:00Z") }, now)).toContain("2026-12-10"));
+  it("data access ending → warn", () => expect(tokenExpiryProblem({ is_valid: true, expires_at: 0, data_access_expires_at: sec("2026-12-08T00:00:00Z") }, now)).toContain("הגישה לנתונים"));
+  it("invalid → warn", () => expect(tokenExpiryProblem({ is_valid: false }, now)).toContain("לא תקין"));
+  it("no data → nothing", () => expect(tokenExpiryProblem(null, now)).toBeNull());
+});
+
 describe("fetchAllLeads", () => {
   const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body }) as unknown as Response;
   it("follows paging.next, token only in the header", async () => {
@@ -193,6 +214,10 @@ describe("fetchAllLeads", () => {
     expect(leads.map((l) => l.id)).toEqual(["1", "2"]);
     expect(calls[1].url).not.toContain("access_token");
     expect(calls.every((c) => c.auth === "Bearer TOKEN")).toBe(true);
+  });
+  it("missing pages_manage_ads (100/33) → GraphError auth", async () => {
+    const fetchFn = async () => json(400, { error: { code: 100, error_subcode: 33, message: "Unsupported get request." } });
+    await expect(fetchAllLeads("u", "T", fetchFn as unknown as typeof fetch)).rejects.toMatchObject({ kind: "auth", code: 100 });
   });
   it("expired token → GraphError auth", async () => {
     const fetchFn = async () => json(400, { error: { code: 190, message: "Session has expired" } });

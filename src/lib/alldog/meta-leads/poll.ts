@@ -10,8 +10,10 @@
  * Store only, like stage B: ALLDOG_META_LEADS_ENABLED decides "received" vs "skipped"; nothing here
  * creates a Lead or sends WhatsApp.
  *
- * Env: ALLDOG_META_LEADS_POLL_ENABLED=true (off by default), ALLDOG_META_PAGE_TOKEN (System User
- * token, entered by Or in Vercel — never logged, never stored in the DB), ALLDOG_META_LEAD_FORM_ID,
+ * Env: ALLDOG_META_LEADS_POLL_ENABLED=true (off by default), ALLDOG_META_LEADS_TOKEN (the System
+ * User AllDog-Leads token itself, not a derived Page token — entered by Or in Vercel, never logged,
+ * never stored in the DB; minimum permissions, verified 4.12: leads_retrieval, pages_show_list,
+ * pages_read_engagement, ads_read, pages_manage_ads — without the last the pull fails with 100/33), ALLDOG_META_LEAD_FORM_ID,
  * ALLDOG_BUSINESS_ID, ALLDOG_META_TEST_PHONES, ALLDOG_META_GRAPH_VERSION (default v23.0).
  *
  * Failures:
@@ -62,11 +64,11 @@ export interface PollConfig {
 
 /** Missing pieces by env name (never the values). */
 export function pollConfig(): { config: PollConfig | null; missing: string[] } {
-  const token = readEnv("ALLDOG_META_PAGE_TOKEN");
+  const token = readEnv("ALLDOG_META_LEADS_TOKEN");
   const formId = readEnv("ALLDOG_META_LEAD_FORM_ID");
   const businessId = allDogBusinessId();
   const missing = [
-    !token && "ALLDOG_META_PAGE_TOKEN",
+    !token && "ALLDOG_META_LEADS_TOKEN",
     !formId && "ALLDOG_META_LEAD_FORM_ID",
     !businessId && "ALLDOG_BUSINESS_ID",
   ].filter((m): m is string => !!m);
@@ -95,9 +97,13 @@ export class GraphError extends Error {
   }
 }
 
-/** Graph error → auth (token / permission: alert now) | transient (retry next minute) | other. */
+/**
+ * Graph error → auth (token / permission: alert now) | transient (retry next minute) | other.
+ * 100 / subcode 33 on our own form = missing permission (stage A: the pull without pages_manage_ads).
+ */
 export function classifyGraphError(status: number, err: { code?: number; error_subcode?: number; message?: string } | null | undefined): GraphError["kind"] {
   const code = err?.code;
+  if (code === 100 && err?.error_subcode === 33) return "auth";
   if (code === 190 || code === 102 || code === 10 || (typeof code === "number" && code >= 200 && code <= 299)) return "auth";
   if (status === 401 || status === 403) return "auth";
   if (code === 1 || code === 2 || code === 4 || code === 17 || code === 32 || code === 341 || code === 613) return "transient";
@@ -212,12 +218,57 @@ async function storeRows(rows: NonNullable<ReturnType<typeof toIntakeRow>>[]): P
   return r.count;
 }
 
+export const EXPIRY_WARN_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * debug_token data → what to tell Or. expires_at 0 = never (the AllDog-Leads token was created with
+ * "Never"; the daily check confirms it). data_access_expires_at is checked the same way.
+ */
+export function tokenExpiryProblem(
+  data: { is_valid?: boolean; expires_at?: number; data_access_expires_at?: number } | null | undefined,
+  now: Date,
+): string | null {
+  if (!data) return null;
+  if (data.is_valid === false) return "הטוקן של משיכת הלידים ממטה לא תקין (debug_token)";
+  const soon = (sec?: number) => !!sec && sec * 1000 - now.getTime() < EXPIRY_WARN_MS;
+  if (soon(data.expires_at)) return `הטוקן של משיכת הלידים ממטה פג ב-${new Date(data.expires_at! * 1000).toISOString().slice(0, 10)}`;
+  if (soon(data.data_access_expires_at)) return `הגישה לנתונים של טוקן משיכת הלידים פגה ב-${new Date(data.data_access_expires_at! * 1000).toISOString().slice(0, 10)}`;
+  return null;
+}
+
+/**
+ * Once a day. The token debugs itself; if Meta refuses that (not an app token / developer), the
+ * check is skipped and only logged — a revoked token is still caught by the pull itself (auth alert).
+ */
+async function dailyTokenCheck(cfg: PollConfig, now: Date, fetchFn: FetchFn): Promise<"ok" | "alerted" | "not_due" | "unavailable"> {
+  if (!(await claimOnce("alldog-meta-poll:token-check", 24 * 60 * 60))) return "not_due";
+  try {
+    const qs = new URLSearchParams({ input_token: cfg.token });
+    const res = await fetchFn(`https://graph.facebook.com/${cfg.version}/debug_token?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${cfg.token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => null)) as { data?: { is_valid?: boolean; expires_at?: number; data_access_expires_at?: number }; error?: { code?: number } } | null;
+    if (!res.ok || body?.error || !body?.data) {
+      console.warn("alldog meta poll: debug_token unavailable", res.status, body?.error?.code ?? "");
+      return "unavailable";
+    }
+    const problem = tokenExpiryProblem(body.data, now);
+    if (!problem) return "ok";
+    return (await alert(problem, "להחליף את ALLDOG_META_LEADS_TOKEN ב-Vercel (טוקן חדש של AllDog-Leads)")) ? "alerted" : "ok";
+  } catch (err) {
+    console.warn("alldog meta poll: debug_token failed", err instanceof Error ? err.message : err);
+    return "unavailable";
+  }
+}
+
 export interface PollResult {
   skipped?: "disabled" | "not_configured";
   fetched?: number;
   stored?: number;
   error?: string;
   watchdog?: "ok" | "alerted" | "no_reference" | "not_due";
+  tokenCheck?: "ok" | "alerted" | "not_due" | "unavailable";
 }
 
 async function alert(error: unknown, detail: string): Promise<boolean> {
@@ -261,6 +312,7 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
     }
   }
   result.watchdog = await noLeadsWatchdog(config.formId, now).catch(() => "not_due" as const);
+  result.tokenCheck = await dailyTokenCheck(config, now, opts.fetchFn ?? fetch);
   return result;
 }
 
