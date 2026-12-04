@@ -169,6 +169,16 @@ describe("since / url", () => {
   const now = new Date("2026-12-05T12:00:00Z");
   it("newest − 15 min", () => expect(computeSince(new Date("2026-12-05T11:00:00Z"), now).toISOString()).toBe("2026-12-05T10:45:00.000Z"));
   it("first run → 7 days back", () => expect(computeSince(null, now).toISOString()).toBe("2026-11-28T12:00:00.000Z"));
+  it("recent success → rolling now − 24h, ignores newest", () =>
+    expect(computeSince(new Date("2026-12-05T11:00:00Z"), now, true).toISOString()).toBe("2026-12-04T12:00:00.000Z"));
+  it("rolling window moves with every run", () => {
+    const a = computeSince(new Date("2026-12-05T11:00:00Z"), now, true);
+    const b = computeSince(new Date("2026-12-05T11:00:00Z"), new Date(now.getTime() + 60_000), true);
+    expect(b.getTime() - a.getTime()).toBe(60_000);
+    expect(buildLeadsUrl({ formId: "1", version: "v23.0" }, a)).not.toBe(buildLeadsUrl({ formId: "1", version: "v23.0" }, b));
+  });
+  it("no success in 24h → back to newest − 15 min (outage catch-up, older than 24h)", () =>
+    expect(computeSince(new Date("2026-12-01T09:00:00Z"), now, false).toISOString()).toBe("2026-12-01T08:45:00.000Z"));
   it("url asks for consent + ad fields", () => {
     const u = new URL(buildLeadsUrl({ formId: "F1", version: "v23.0" }, new Date()));
     expect(u.searchParams.get("fields")!.split(",")).toEqual(expect.arrayContaining(["custom_disclaimer_responses", "field_data", "ad_id", "campaign_id", "is_organic"]));

@@ -79,9 +79,28 @@ export function pollConfig(): { config: PollConfig | null; missing: string[] } {
   };
 }
 
-/** since = newest stored − overlap; nothing stored → now − 7 days. */
-export function computeSince(newest: Date | null, now: Date): Date {
+/** Rolling window while the poll is healthy: the time filter moves every run (Or, 4.12). */
+export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Marker "a run succeeded in the last 24h" (RateLimitBucket claim, renewed on every success). */
+const RECENT_OK_MARKER = "alldog-meta-poll:ok-24h";
+
+/**
+ * since:
+ *   a successful run in the last 24h → now − 24h (rolling: the URL changes every minute; repeats are
+ *                                       dropped by the (provider, externalId) unique key);
+ *   otherwise (outage > 24h / first run) → newest stored − 15 min, nothing stored → now − 7 days,
+ *                                       so nothing created during the outage is skipped.
+ */
+export function computeSince(newest: Date | null, now: Date, recentSuccess: boolean = false): Date {
+  if (recentSuccess) return new Date(now.getTime() - ROLLING_WINDOW_MS);
   return newest ? new Date(newest.getTime() - POLL_OVERLAP_MS) : new Date(now.getTime() - FIRST_RUN_LOOKBACK_MS);
+}
+
+/** True when the 24h success marker is alive. Checking must not leave a marker behind. */
+async function hadRecentSuccess(): Promise<boolean> {
+  const claimed = await claimOnce(RECENT_OK_MARKER, ROLLING_WINDOW_MS / 1000);
+  if (claimed) await releaseClaim(RECENT_OK_MARKER);
+  return !claimed;
 }
 
 export function buildLeadsUrl(cfg: Pick<PollConfig, "formId" | "version">, since: Date): string {
@@ -297,6 +316,10 @@ async function dailyTokenCheck(cfg: PollConfig, now: Date, fetchFn: FetchFn): Pr
 
 export interface PollResult {
   skipped?: "disabled" | "not_configured";
+  /** rolling = now − 24h; catch_up = newest stored − 15 min (no success in 24h). */
+  window?: "rolling" | "catch_up";
+  /** The time_created filter sent to Meta (ISO). */
+  since?: string;
   fetched?: number;
   stored?: number;
   /** Lead ids (+ Meta created_time) Graph returned this run — no name / phone. */
@@ -329,7 +352,11 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
       orderBy: { sourceCreatedAt: "desc" },
       select: { sourceCreatedAt: true },
     });
-    const leads = await fetchAllLeads(buildLeadsUrl(config, computeSince(newest?.sourceCreatedAt ?? null, now)), config.token, opts.fetchFn);
+    const recent = await hadRecentSuccess();
+    const since = computeSince(newest?.sourceCreatedAt ?? null, now, recent);
+    result.window = recent ? "rolling" : "catch_up";
+    result.since = since.toISOString();
+    const leads = await fetchAllLeads(buildLeadsUrl(config, since), config.token, opts.fetchFn);
     const ctx = { businessId: config.businessId, formId: config.formId, status: initialIntakeStatus(), testPhones: readEnv("ALLDOG_META_TEST_PHONES"), pageId: readEnv("ALLDOG_META_PAGE_ID") ?? null };
     const rows = leads.map((l) => toIntakeRow(l, ctx)).filter((r): r is NonNullable<typeof r> => !!r);
     result.fetched = leads.length;
@@ -339,6 +366,8 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
     // Success: the "last success" marker lives 15 min.
     await releaseClaim(OK_MARKER);
     await claimOnce(OK_MARKER, TRANSIENT_ALERT_AFTER_S);
+    await releaseClaim(RECENT_OK_MARKER);
+    await claimOnce(RECENT_OK_MARKER, ROLLING_WINDOW_MS / 1000);
   } catch (err) {
     const kind = err instanceof GraphError ? err.kind : "other";
     result.error = `${kind}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
