@@ -6724,8 +6724,16 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
   // When a dog has BOTH plans (e.g., ADVANCED_TRAINING dogs migrated to adult central schedule),
   // show the adult plan as primary and puppy plan below as historical archive.
   const hasBothPlans = !!(vaccinePlan?.adults) && !!(vaccinePlan?.puppies);
-  // effectiveIsPuppy: if dog has both plans, always treat adult as the active plan
-  const effectiveIsPuppy = hasBothPlans ? false : isPuppy;
+  // effectiveIsPuppy: both plans → the yearly (adult) plan is active. Only ONE plan → show the plan
+  // the dog has, whatever its age (סימבה 4/12/2026: dogs that turned 12 months with only a puppy
+  // plan got the empty setup screen and their puppy table disappeared). No plan → by age.
+  const hasOnlyPuppies = !!(vaccinePlan?.puppies) && !vaccinePlan?.adults;
+  const hasOnlyAdults = !!(vaccinePlan?.adults) && !vaccinePlan?.puppies;
+  const effectiveIsPuppy = hasBothPlans || hasOnlyAdults ? false : hasOnlyPuppies ? true : isPuppy;
+  // A dog past 12 months still on its puppy plan can open the yearly table (the puppy table then
+  // shows below as "תוכנית גורים — ארכיון", like every dog that has both plans).
+  const canOpenYearly = hasOnlyPuppies && !isPuppy;
+  const yearlyStartYear = new Date().getMonth() === 11 ? new Date().getFullYear() + 1 : new Date().getFullYear();
   const effectivePlanType = effectiveIsPuppy ? "puppies" : "adults";
   const effectiveTreatments = effectiveIsPuppy ? PUPPY_TREATMENTS : ADULT_TREATMENTS;
 
@@ -6955,6 +6963,18 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
                 <Pencil className="w-3.5 h-3.5" />
                 ערוך תוכנית
               </button>
+              {canOpenYearly && (
+                <button
+                  className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1"
+                  disabled={savePlanMutation.isPending}
+                  onClick={() =>
+                    savePlanMutation.mutate({ ...vaccinePlan, adults: getEmptyAdultPlan(yearlyStartYear) as VaccinePlan["adults"] })
+                  }
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {`פתח טבלה שנתית ${yearlyStartYear}`}
+                </button>
+              )}
               {!effectiveIsPuppy && vaccinePlan?.adults && (
                 <button
                   className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1"
