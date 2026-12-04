@@ -145,6 +145,8 @@ import { downloadMedia, markReadWithTyping, sendText } from "@/lib/alldog-bot/wa
 import { alertAllDogFailure, explainFailure } from "@/lib/alldog/failure-alerts";
 import { displayMissedCallMessage, isMissedCallTemplateMessage, MISSED_CALL_CONTEXT_NOTE, MISSED_CALL_DEDUP_MS, MISSED_CALL_KINDS } from "@/lib/alldog/missed-call-rules";
 import { FORM_LEAD_MESSAGE_KIND, formLeadContextNote } from "@/lib/alldog/form-lead-rules";
+import { META_LEAD_MESSAGE_KIND } from "@/lib/alldog/missed-call-labels";
+import { metaLeadContextNote } from "@/lib/alldog/meta-leads/process-rules";
 import { transcribeAudio } from "@/lib/stt";
 import {
   asksBoarding,
@@ -566,7 +568,11 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   const formLeadSent = rows.find((r) => r.role === "assistant" && r.kind === FORM_LEAD_MESSAGE_KIND);
   const answeringFormLead =
     !!formLeadSent && !rows.some((r) => r.role === "assistant" && r.createdAt > formLeadSent.createdAt && r.kind !== FORM_LEAD_MESSAGE_KIND);
-  const automaticOpening = answeringMissedCall || answeringFormLead;
+  // Meta Lead Ads form: the customer answers our first message (full or basic template).
+  const metaLeadSent = rows.find((r) => r.role === "assistant" && r.kind === META_LEAD_MESSAGE_KIND);
+  const answeringMetaLead =
+    !!metaLeadSent && !rows.some((r) => r.role === "assistant" && r.createdAt > metaLeadSent.createdAt && r.kind !== META_LEAD_MESSAGE_KIND);
+  const automaticOpening = answeringMissedCall || answeringFormLead || answeringMetaLead;
   // What the customer typed — a name from a voice note alone is not saved as the lead's name (item 30d).
   ref.typedTexts = rows.filter((r) => r.role === "user" && r.kind === "text").map((r) => r.text);
   /** What the customer said (texts + voice transcripts), oldest first. */
@@ -782,6 +788,9 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
       !handoffMode && !closed && phoneRequests > 0 ? phoneRequestNote(phoneRequests) : null,
       formLeadSent && activeLead
         ? formLeadContextNote({ name: activeLead.name, city: activeLead.city, service: activeLead.requestedService })
+        : null,
+      metaLeadSent && activeLead
+        ? metaLeadContextNote({ name: activeLead.name, area: activeLead.area, problem: activeLead.problem, startTimeframe: activeLead.startTimeframe })
         : null,
       voiceName ? voiceNameNote(voiceName, priorBotTexts) : null,
       lang === "he" ? addressNote(style) : languageNote(lang, style.gender),
