@@ -22,6 +22,7 @@ const SAMPLE_ERRORS: Record<AllDogFailureKind, string> = {
   bot_summary: '400 {"type":"error","error":{"type":"invalid_request_error","message":"Schema is too complex for compilation."}}',
   voice_agent: "חתימה לא תקינה (ElevenLabs-Signature) — ה-webhook של סוף שיחה נדחה (401)",
   voice_summary: "גם הניסיון האחרון (שעתיים) לא הפיק סיכום — נכתב הסיכום של ElevenLabs",
+  meta_leads: "חתימה לא תקינה (X-Hub-Signature-256) — ההתראה נדחתה (401)",
 };
 const KINDS = Object.keys(FAILURE_KIND_TITLES) as AllDogFailureKind[];
 
