@@ -75,13 +75,14 @@ const mockPrisma = {
 jest.mock("@/lib/prisma", () => ({ __esModule: true, default: mockPrisma }));
 jest.mock("@/lib/rate-limit", () => ({ claimOnce: jest.fn(async () => true), releaseClaim: jest.fn() }));
 
-const upsertLeadFromContact = jest.fn(async () => {
+const upsertImpl = async () => {
   // Slow on purpose: both runs are "inside" processing at the same time.
   await new Promise((r) => setTimeout(r, 5));
   const lead = { id: `lead${db.leads.length + 1}`, createdAt: new Date(), area: null, problem: null, startTimeframe: null };
   db.leads.push(lead);
   return { leadId: lead.id, created: true };
-});
+};
+const upsertLeadFromContact = jest.fn(upsertImpl);
 const addLeadCallLog = jest.fn(async (leadId: string, summary: string) => {
   db.callLogs.push({ leadId, summary });
 });
@@ -203,7 +204,7 @@ describe("processMetaIntakes", () => {
     expect(db.intakes[0]).toMatchObject({ status: "failed", attempts: 3 });
     expect(alertAllDogFailure).toHaveBeenCalledTimes(1);
     expect(createTask).toHaveBeenCalledTimes(1);
-    upsertLeadFromContact.mockReset();
+    upsertLeadFromContact.mockImplementation(upsertImpl);
   });
 
   it("stuck in processing at the cap → give up once", async () => {
@@ -212,6 +213,14 @@ describe("processMetaIntakes", () => {
     await processMetaIntakes();
     expect(db.intakes[0].status).toBe("failed");
     expect(alertAllDogFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("message skipped at queue time → journal line with the reason, no task", async () => {
+    scheduleMetaFirstMessage.mockResolvedValueOnce({ status: "skipped", reason: "customer_wrote" } as any);
+    db.intakes.push(intake());
+    await processMetaIntakes();
+    expect(db.callLogs.map((c) => c.summary).some((t) => t.includes("הלקוח כבר כתב לבוט"))).toBe(true);
+    expect(db.tasks).toHaveLength(0);
   });
 
   it("flag off → nothing claimed", async () => {

@@ -29,6 +29,7 @@ import {
   metaJournalText,
   metaIntakeRef,
   metaLeadName,
+  metaSkipJournal,
 } from "@/lib/alldog/meta-leads/process-rules";
 
 const LOG = "[alldog-meta-process]";
@@ -96,6 +97,10 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
     ? ((await (await import("@/services/clients")).findCustomersByPhone(businessId, prisma, lookupPhone).catch(() => [])) as Array<{ id: string }>)[0]?.id ?? null
     : null;
 
+  // "A rep took the conversation" → no re-fill task on a merged lead.
+  const waConv = mobile
+    ? await prisma.waBotConversation.findUnique({ where: { businessId_phone: { businessId, phone: toWaId(mobile) } }, select: { status: true } }).catch(() => null)
+    : null;
   const decision = decideMetaLead({
     isTest: row.isTest,
     testPhone: row.testPhone,
@@ -106,6 +111,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
     existingCustomerId,
     hasActiveLead: linked ? !linkedCreatedHere : !!active,
     waEnabled: isMetaLeadsWaEnabled(),
+    repHandling: waConv?.status === "handoff",
   });
   const source = decision.test ? META_TEST_LEAD_SOURCE : META_LEAD_SOURCE;
   const name = metaLeadName(parsed.fullName, decision.test);
@@ -151,7 +157,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   if (!journaled) {
     await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref }));
   }
-  if (created && decision.task) {
+  if (decision.task) {
     const tasked = await prisma.task.findFirst({ where: { businessId, relatedEntityType: "LEAD", relatedEntityId: leadId, description: { contains: ref } }, select: { id: true } });
     if (!tasked) {
       await createRacheliTask(businessId, leadId, {
@@ -177,7 +183,10 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
       processedAt: now,
     });
     if (sch.status === "failed") throw new Error("schedule_failed");
-    if (sch.status === "skipped") console.log(`${LOG} intake ${row.externalId}: first message skipped — ${sch.reason}`);
+    if (sch.status === "skipped" && sch.reason && sch.reason !== "already_scheduled") {
+      console.log(`${LOG} intake ${row.externalId}: first message skipped — ${sch.reason}`);
+      await addLeadCallLog(leadId, metaSkipJournal(sch.reason));
+    }
   }
   return created ? "created" : "merged";
 }

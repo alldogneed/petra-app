@@ -26,6 +26,7 @@ import {
   META_FIRST_TEMPLATES,
   isMetaLeadsWaEnabled,
   metaFirstSteps,
+  metaSkipJournal,
   nextTemplateAfter,
 } from "@/lib/alldog/meta-leads/process-rules";
 
@@ -169,6 +170,7 @@ export async function sendMetaFirstMessage(rowId: string, now: Date = new Date()
   const cancel = async (reason: string) => {
     await finish(META_FIRST_KINDS.skipped, { reason });
     console.log(`${LOG} lead ${payload.leadId} (${maskPhone(payload.mobile)}): skipped — ${reason}`);
+    if (reason !== "lead_gone") await addLeadCallLog(payload.leadId, metaSkipJournal(reason)).catch(() => {});
     return { status: "skipped" as const, reason };
   };
   try {

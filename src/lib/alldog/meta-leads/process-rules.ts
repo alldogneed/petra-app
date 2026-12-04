@@ -82,6 +82,25 @@ export function metaFirstSteps(firstName: string | null, problem: string | null 
 }
 
 /** The template that comes after `name` in the chain (delivery-status fallback), or null. */
+/** Hebrew reason for the journal when the first message was skipped at queue / send time. */
+export const META_SKIP_LABELS: Record<string, string> = {
+  disabled: "שליחת וואטסאפ ללידים ממטה כבויה",
+  conversation_gone: "שיחת הבוט נמחקה",
+  lead_gone: "הליד נמחק",
+  lead_closed: "הליד כבר נסגר",
+  answered_call: "כבר הייתה שיחת טלפון שנענתה",
+  active_conversation: "יש שיחת בוט פעילה או שנציגה מטפלת",
+  stopped: "הלקוח ביקש להפסיק הודעות מהבוט",
+  customer_wrote: "הלקוח כבר כתב לבוט בעצמו",
+  missed_call_sent: "נשלחה הודעת שיחה שלא נענתה ב-24 השעות האחרונות",
+  sent_recently: "כבר נשלחה הודעה אוטומטית למספר ב-24 השעות האחרונות",
+  already_scheduled: "ההודעה כבר בתור",
+};
+
+export function metaSkipJournal(reason: string): string {
+  return `[מטה · טופס] לא נשלחה הודעת וואטסאפ אוטומטית: ${META_SKIP_LABELS[reason] ?? reason}`;
+}
+
 export function nextTemplateAfter(name: string): TemplateStep | null {
   return name === META_FIRST_TEMPLATES.full.name ? step(META_FIRST_TEMPLATES.basic, []) : null;
 }
@@ -113,7 +132,11 @@ export interface MetaDecisionInput {
   existingCustomerId: string | null;
   hasActiveLead: boolean;
   waEnabled: boolean;
+  /** A rep took the bot conversation of this phone (WaBotConversation.status "handoff"). */
+  repHandling?: boolean;
 }
+
+const MERGE_TASK_REASONS: MetaNoWaReason[] = ["late", "no_consent", "no_mobile"];
 
 export interface MetaDecision {
   action: "create" | "merge";
@@ -121,7 +144,7 @@ export interface MetaDecision {
   late: boolean;
   /** null → the first message is scheduled (send-time checks still apply). */
   noWaReason: MetaNoWaReason | null;
-  /** A task for Racheli on the new lead (never for test leads or merges). */
+  /** A task for Racheli (never for test leads; on a merge only when re-filled without a message). */
   task: { title: string; priority: "HIGH" | "URGENT" } | null;
 }
 
@@ -147,6 +170,10 @@ export function decideMetaLead(i: MetaDecisionInput, lateMs: number = LATE_CAPTU
       title: noWaReason === "late" ? `ליד ממטה · ${META_LATE_LABEL} — לחזור טלפונית` : `ליד ממטה — לחזור טלפונית (${why})`,
       priority: noWaReason === "late" || noWaReason === "wa_disabled" ? "URGENT" : "HIGH",
     };
+  } else if (!test && action === "merge" && noWaReason && MERGE_TASK_REASONS.includes(noWaReason) && !i.repHandling) {
+    // Or (4.12): the customer filled the form again on an active lead and got no message → a task,
+    // unless a rep already took the conversation.
+    task = { title: `מילא שוב טופס במטה — לא נשלחה הודעה (${META_NO_WA_LABELS[noWaReason]})`, priority: "HIGH" };
   }
   return { action, test, late, noWaReason, task };
 }

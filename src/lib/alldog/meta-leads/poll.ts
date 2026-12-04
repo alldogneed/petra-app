@@ -224,14 +224,24 @@ export interface RunLeadId {
  * What Meta returned this run, for diagnosis — lead id + Meta created_time only (no name, no phone).
  * newIds = returned ids that were not in LeadIntake before this run.
  */
-export function summarizeRunIds(leads: GraphLead[], existingIds: Iterable<string>): { ids: RunLeadId[]; newIds: string[] } {
+export function summarizeRunIds(
+  leads: GraphLead[],
+  existingIds: Iterable<string>,
+  now: Date = new Date(),
+): { ids: RunLeadId[]; newIds: string[]; newLeads: Array<RunLeadId & { lagSec: number | null }> } {
   const known = new Set(existingIds);
   const ids = leads
     .filter((l) => !!l.id)
     .map((l) => ({ id: String(l.id), createdTime: typeof l.created_time === "string" ? l.created_time : null }));
+  const fresh = ids.filter((x) => !known.has(x.id)).slice(0, RUN_IDS_LIMIT);
   return {
     ids: ids.slice(0, RUN_IDS_LIMIT),
-    newIds: ids.filter((x) => !known.has(x.id)).map((x) => x.id).slice(0, RUN_IDS_LIMIT),
+    newIds: fresh.map((x) => x.id),
+    // Capture lag = this run − Meta created_time (Or, 4.12: measured on every captured lead).
+    newLeads: fresh.map((x) => {
+      const t = parseMetaTime(x.createdTime);
+      return { ...x, lagSec: t ? Math.round((now.getTime() - t.getTime()) / 1000) : null };
+    }),
   };
 }
 
@@ -326,6 +336,8 @@ export interface PollResult {
   ids?: RunLeadId[];
   /** Of those, the ids not in LeadIntake before this run. */
   newIds?: string[];
+  /** The new ones with the capture lag (seconds from Meta created_time to this run). */
+  newLeads?: Array<RunLeadId & { lagSec: number | null }>;
   error?: string;
   watchdog?: "ok" | "alerted" | "no_reference" | "not_due";
   tokenCheck?: "ok" | "alerted" | "not_due" | "unavailable";
@@ -361,7 +373,7 @@ export async function pollMetaLeads(opts: { now?: Date; fetchFn?: FetchFn } = {}
     const rows = leads.map((l) => toIntakeRow(l, ctx)).filter((r): r is NonNullable<typeof r> => !!r);
     result.fetched = leads.length;
     const before = await existingExternalIds(rows.map((r) => r.externalId));
-    Object.assign(result, summarizeRunIds(leads, before));
+    Object.assign(result, summarizeRunIds(leads, before, now));
     result.stored = await storeRows(rows);
     // Success: the "last success" marker lives 15 min.
     await releaseClaim(OK_MARKER);

@@ -16,6 +16,7 @@ import {
   metaJournalText,
   metaLeadContextNote,
   metaLeadName,
+  metaSkipJournal,
   nextTemplateAfter,
   problemTemplateText,
   type MetaDecisionInput,
@@ -109,7 +110,17 @@ describe("decideMetaLead", () => {
     const c = decideMetaLead({ ...base, hasActiveLead: true, existingCustomerId: "c1" });
     expect(c.noWaReason).toBe("existing_customer");
     expect(c.task).toBeNull();
-    expect(decideMetaLead({ ...base, hasActiveLead: true, consentGiven: false }).task).toBeNull();
+  });
+
+  it("re-filled form on an active lead: late / no consent / no mobile → task, unless a rep handles it", () => {
+    for (const over of [{ sourceCreatedAt: null }, { consentGiven: false }, { mobile: null }]) {
+      const d = decideMetaLead({ ...base, hasActiveLead: true, ...over });
+      expect(d.action).toBe("merge");
+      expect(d.task?.title).toContain("מילא שוב טופס במטה");
+      expect(decideMetaLead({ ...base, hasActiveLead: true, repHandling: true, ...over }).task).toBeNull();
+      expect(decideMetaLead({ ...base, hasActiveLead: true, testPhone: true, ...over }).task).toBeNull();
+    }
+    expect(decideMetaLead({ ...base, hasActiveLead: true, waEnabled: false }).task).toBeNull();
   });
 
   it("WhatsApp flag off → lead + task, no message", () => {
@@ -206,5 +217,12 @@ describe("failedStatuses (AllDog webhook)", () => {
     };
     expect(failedStatuses(body, "P1").map((s) => s.id)).toEqual(["w1"]);
     expect(failedStatuses(null, "P1")).toEqual([]);
+  });
+});
+
+describe("skip journal (Or, 4.12)", () => {
+  it("Hebrew reason, unknown reasons kept", () => {
+    expect(metaSkipJournal("customer_wrote")).toBe("[מטה · טופס] לא נשלחה הודעת וואטסאפ אוטומטית: הלקוח כבר כתב לבוט בעצמו");
+    expect(metaSkipJournal("weird")).toContain("weird");
   });
 });

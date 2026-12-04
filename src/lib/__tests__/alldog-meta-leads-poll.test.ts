@@ -301,3 +301,17 @@ describe("summarizeRunIds (diagnosis, 4.12)", () => {
     expect(r.newIds).toHaveLength(RUN_IDS_LIMIT);
   });
 });
+
+describe("capture lag (Or, 4.12)", () => {
+  it("newLeads carries seconds from Meta created_time to the run", () => {
+    const r = summarizeRunIds(
+      [{ id: "a", created_time: "2026-12-04T14:56:18+0000" }, { id: "b", created_time: "2026-12-04T13:00:00+0000" }],
+      ["b"],
+      new Date("2026-12-04T16:48:02Z"),
+    );
+    expect(r.newLeads).toEqual([{ id: "a", createdTime: "2026-12-04T14:56:18+0000", lagSec: 6704 }]);
+  });
+  it("no created_time → lagSec null", () => {
+    expect(summarizeRunIds([{ id: "a" }], []).newLeads[0].lagSec).toBeNull();
+  });
+});
