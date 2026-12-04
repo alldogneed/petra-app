@@ -80,6 +80,9 @@ export async function POST(request: NextRequest) {
     const { ingestWebhookPayload, processInbound } = await import("@/lib/alldog-bot/inbound");
     const pending = await ingestWebhookPayload(body, phoneNumberId);
     for (const item of pending) await runAfterResponse(processInbound(item));
+    // Delivery status "failed" of a Meta first message → backup template / task (first-message.ts).
+    const { handleMetaLeadStatuses } = await import("@/lib/alldog/meta-leads/first-message");
+    await runAfterResponse(handleMetaLeadStatuses(body, phoneNumberId).then(() => undefined));
   } catch (err) {
     console.error("[alldog-whatsapp] processing error:", err instanceof Error ? err.message : err);
     await runAfterResponse(alertAllDogFailure({ kind: "webhook", error: err, detail: "שגיאה בקליטת הודעה נכנסת" }));

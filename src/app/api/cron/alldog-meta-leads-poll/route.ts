@@ -9,7 +9,9 @@ import { verifyCronAuth, verifyCronAuthWithVault } from "@/lib/cron-auth";
  *
  * AllDog: pulls new Meta Lead Ads leads from the form into LeadIntake (src/lib/alldog/meta-leads/poll.ts).
  * Every minute from Supabase pg_cron (prisma/cron_alldog_meta_leads_poll.sql). Off unless
- * ALLDOG_META_LEADS_POLL_ENABLED=true. Store only — no Lead, no WhatsApp.
+ * ALLDOG_META_LEADS_POLL_ENABLED=true. Then, only with ALLDOG_META_LEADS_ENABLED=true, the stored rows
+ * become Petra leads (process.ts), and only with ALLDOG_META_LEADS_WA_ENABLED=true the first WhatsApp
+ * goes out (first-message.ts).
  * Auth: CRON_SECRET or the pg_cron Vault secret.
  */
 export async function GET(request: NextRequest) {
@@ -18,5 +20,9 @@ export async function GET(request: NextRequest) {
   }
   const { pollMetaLeads } = await import("@/lib/alldog/meta-leads/poll");
   const result = await pollMetaLeads();
-  return NextResponse.json({ ok: !result.error, ...result, timestamp: new Date().toISOString() });
+  const { processMetaIntakes } = await import("@/lib/alldog/meta-leads/process");
+  const processed = await processMetaIntakes();
+  const { processDueMetaFirstMessages } = await import("@/lib/alldog/meta-leads/first-message");
+  const firstMessages = processed.skipped ? null : await processDueMetaFirstMessages();
+  return NextResponse.json({ ok: !result.error, ...result, processed, firstMessages, timestamp: new Date().toISOString() });
 }
