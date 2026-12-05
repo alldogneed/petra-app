@@ -15,6 +15,7 @@ import {
   metaFirstSteps,
   metaJournalText,
   metaLeadContextNote,
+  metaFirstName,
   metaLeadName,
   metaSkipJournal,
   nextTemplateAfter,
@@ -226,3 +227,43 @@ describe("skip journal (Or, 4.12)", () => {
     expect(metaSkipJournal("weird")).toContain("weird");
   });
 });
+
+describe("Or 5.12: bad phone, name cleaning, {{1}}", () => {
+  it("bad phone → no message + task, before no_mobile", () => {
+    const d = decideMetaLead({ ...base, mobile: null, badPhone: true });
+    expect(d.noWaReason).toBe("bad_phone");
+    expect(d.task?.title).toBe("ליד ממטה — טלפון לא תקין או לא ישראלי, לחזור ידנית");
+    expect(decideMetaLead({ ...base, mobile: null, badPhone: true, isTest: true, testPhone: true }).task).toBeNull();
+  });
+  it("journal keeps the number as typed", () => {
+    const t = metaJournalText({ area: null, problem: null, startTimeframe: null }, { at: now, late: false, noWaReason: "bad_phone", test: false, rawPhone: "+44 7911" });
+    expect(t).toContain("טלפון כפי שהוקלד בטופס: +44 7911");
+  });
+  it("lead name is sanitized before the length check", () => {
+    expect(metaLeadName("[]", false)).toBe("ליד ממטה");
+    expect(metaLeadName("<b>דנה</b>", false)).toBe("דנה");
+    expect(metaLeadName("[דנה]", true)).toBe("(בדיקה) דנה");
+  });
+  it.each([
+    ['ד"ר יעל כהן', "יעל"],
+    ["ד״ר יעל", "יעל"],
+    ["Dr. Dana", "Dana"],
+    ["הרב משה", "משה"],
+    ['עו"ד דנה לוי', "דנה"],
+    ["גב' רותי", "רותי"],
+    ["🐶 דנה", "דנה"],
+    ["[דנה]", "דנה"],
+    ["בן-דוד שמעון", "בן-דוד"],
+    ["אור'לי", "אור'לי"],
+    ["דנה123", null],
+    ["123 דנה", null],
+    ["ד", null],
+    ["אבגדהוזחטיכלמנסע", null],
+    ["Dana", "Dana"],
+    ["", null],
+    [null, null],
+    ["ליד", null],
+    ["🐶", null],
+  ])("metaFirstName(%s) → %s", (name, first) => expect(metaFirstName(name as string | null)).toBe(first));
+});
+
