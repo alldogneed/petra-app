@@ -5,7 +5,7 @@
  * wording fix applies to every bot conversation, but also only while the flag is on.
  */
 import { readEnv } from "@/lib/read-env";
-import { israelParts } from "@/lib/alldog/time";
+import { addDaysYmd, israelInstant, israelParts, weekdayOfYmd } from "@/lib/alldog/time";
 import { isShabbatOrHoliday, isHolidayBlock, type QuietBlock } from "@/lib/alldog/missed-call-rules";
 import { META_TEXTS, type MetaWhen } from "@/lib/alldog-bot/meta-texts";
 import { asksBoarding } from "@/lib/alldog-bot/reply-rules";
@@ -25,6 +25,38 @@ export function isWithinRacheliHours(d: Date, holidays: QuietBlock[] = []): bool
   if (!(RACHELI_HOURS.days as readonly number[]).includes(p.weekday)) return false;
   if (p.hhmm < RACHELI_HOURS.open || p.hhmm >= RACHELI_HOURS.close) return false;
   return !holidays.some((b) => isHolidayBlock(b) && b.startAt.getTime() <= d.getTime() && b.endAt.getTime() > d.getTime());
+}
+
+/**
+ * Part 4: milliseconds of Racheli's hours between two instants (Sun–Thu 09:00–19:00 Israel, minus
+ * holiday blocks). A message at night counts from 09:00 of the next business day. Pure — tested.
+ */
+export function racheliHoursMsBetween(start: Date, end: Date, holidays: QuietBlock[] = []): number {
+  if (end.getTime() <= start.getTime()) return 0;
+  // Holiday blocks, merged so overlapping blocks are not subtracted twice.
+  const blocks = holidays
+    .filter(isHolidayBlock)
+    .map((b) => [b.startAt.getTime(), b.endAt.getTime()] as [number, number])
+    .sort((a, b) => a[0] - b[0])
+    .reduce<Array<[number, number]>>((acc, cur) => {
+      const last = acc[acc.length - 1];
+      if (last && cur[0] <= last[1]) last[1] = Math.max(last[1], cur[1]);
+      else acc.push([cur[0], cur[1]]);
+      return acc;
+    }, []);
+  let total = 0;
+  const endYmd = israelParts(end).ymd;
+  let ymd = israelParts(start).ymd;
+  for (let i = 0; i < 400 && ymd <= endYmd; i++, ymd = addDaysYmd(ymd, 1)) {
+    if (!(RACHELI_HOURS.days as readonly number[]).includes(weekdayOfYmd(ymd))) continue;
+    const a = Math.max(israelInstant(ymd, RACHELI_HOURS.open).getTime(), start.getTime());
+    const b = Math.min(israelInstant(ymd, RACHELI_HOURS.close).getTime(), end.getTime());
+    if (b <= a) continue;
+    let seg = b - a;
+    for (const [hs, he] of blocks) seg -= Math.max(0, Math.min(b, he) - Math.max(a, hs));
+    total += Math.max(0, seg);
+  }
+  return total;
 }
 
 /** "בהקדם" / "אחרי השבת" / "אחרי החג" for the fixed texts. */
