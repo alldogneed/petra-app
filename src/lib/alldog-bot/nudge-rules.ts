@@ -148,9 +148,13 @@ export function decideNudge(input: {
   now: Date;
   /** Holiday blocks (item 42): no reminder and no partial closing on Shabbat / a holiday. */
   holidays?: QuietBlock[];
+  /** A phone from ALLDOG_META_TEST_PHONES (Or, 5.12): reminder + closing ignore quiet hours / Shabbat. */
+  ignoreQuietHours?: boolean;
 }): NudgeDecision {
   const { messages, now } = input;
   const holidays = input.holidays ?? [];
+  const ignoreQuiet = !!input.ignoreQuietHours;
+  const allowed = (d: Date) => (ignoreQuiet ? d : outOfQuietHours(d, holidays));
   if (input.status !== "active") return { action: "none", reason: "status" };
   const last = messages[messages.length - 1];
   if (!last || last.role !== "assistant") return { action: "none", reason: "customer_last" };
@@ -161,7 +165,7 @@ export function decideNudge(input: {
   if (isThanksOrBye(lastUser.text)) return { action: "none", reason: "thanks" };
 
   if (last.kind === NUDGE_KIND) {
-    const closeAt = outOfQuietHours(new Date(last.createdAt.getTime() + CLOSE_AFTER_NUDGE_MS), holidays);
+    const closeAt = allowed(new Date(last.createdAt.getTime() + CLOSE_AFTER_NUDGE_MS));
     return now >= closeAt ? { action: "close", anchorId: last.id } : { action: "wait", until: closeAt };
   }
   if (last.kind !== "text" || !isBotQuestion(last.text)) return { action: "none", reason: "not_question" };
@@ -169,10 +173,10 @@ export function decideNudge(input: {
   const nudgeAt = new Date(last.createdAt.getTime() + nudgeDelayMs(last.id));
   if (now < nudgeAt) return { action: "wait", until: nudgeAt };
   const canNudge =
-    !isQuietAt(nudgeAt) && !isQuietAt(now) && !isShabbatOrHoliday(now, holidays) && now.getTime() - nudgeAt.getTime() <= NUDGE_LATE_MS;
+    (ignoreQuiet || (!isQuietAt(nudgeAt) && !isQuietAt(now) && !isShabbatOrHoliday(now, holidays))) && now.getTime() - nudgeAt.getTime() <= NUDGE_LATE_MS;
   if (canNudge) return { action: "nudge", anchorId: last.id };
   // Night (or a late run): no reminder; the closing as if it had gone out, at 08:00 at the earliest.
-  const closeAt = outOfQuietHours(new Date(nudgeAt.getTime() + CLOSE_AFTER_NUDGE_MS), holidays);
+  const closeAt = allowed(new Date(nudgeAt.getTime() + CLOSE_AFTER_NUDGE_MS));
   return now >= closeAt ? { action: "close", anchorId: last.id } : { action: "wait", until: closeAt };
 }
 

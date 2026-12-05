@@ -31,7 +31,7 @@
 import { readEnv } from "@/lib/read-env";
 import { sanitizeName } from "@/lib/validation";
 import { renderTemplateBody, type TemplateStep } from "@/lib/alldog/missed-call-rules";
-import { isLateCapture, LATE_CAPTURE_MS, readable } from "@/lib/alldog/meta-leads/fields";
+import { isLateCapture, isTestPhone, LATE_CAPTURE_MS, readable } from "@/lib/alldog/meta-leads/fields";
 import type { LeadAttribution } from "@/lib/lead-attribution";
 
 export const META_LEAD_SOURCE = "מטה · טופס";
@@ -45,6 +45,16 @@ export const META_PROCESS_MAX_ATTEMPTS = 3;
 /** A row stuck in "processing" this long (crashed run) may be claimed again. */
 export const META_STALE_PROCESSING_MS = 10 * 60 * 1000;
 export const META_PROCESSING_STATUS = "processing";
+
+/**
+ * A phone listed in ALLDOG_META_TEST_PHONES (comma / space separated, any Israeli format).
+ * Or (5.12.2026): such a phone is exempt from quiet hours / Shabbat — the Meta first message,
+ * the 4–6 min reminder and the partial closing go out at any time, so a full test conversation can
+ * run on a Saturday. Every other phone keeps quiet hours exactly as before.
+ */
+export function isMetaTestPhone(phone: string | null | undefined): boolean {
+  return isTestPhone(phone, readEnv("ALLDOG_META_TEST_PHONES"));
+}
 
 export function isMetaLeadsWaEnabled(): boolean {
   return readEnv("ALLDOG_META_LEADS_WA_ENABLED")?.toLowerCase() === "true";

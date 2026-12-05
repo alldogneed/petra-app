@@ -25,6 +25,7 @@ import {
   META_FIRST_LANGUAGE,
   META_FIRST_TEMPLATES,
   isMetaLeadsWaEnabled,
+  isMetaTestPhone,
   metaFirstSteps,
   metaSkipJournal,
   nextTemplateAfter,
@@ -125,7 +126,8 @@ export async function scheduleMetaFirstMessage(
       select: { id: true },
     });
     const now = new Date();
-    const sendAt = quietDeferral(null, now, await holidayBlocks(input.businessId, now)) ?? now;
+    // Test phones skip quiet hours / Shabbat (Or, 5.12); everyone else waits for the allowed window.
+    const sendAt = isMetaTestPhone(input.mobile) ? now : (quietDeferral(null, now, await holidayBlocks(input.businessId, now)) ?? now);
     const payload: MetaPayload = {
       leadId: input.leadId,
       intakeId: input.intakeId,
@@ -194,7 +196,7 @@ export async function sendMetaFirstMessage(rowId: string, now: Date = new Date()
     } catch {
       // PayCall unavailable → the message still goes out (same as the website form flow).
     }
-    const deferTo = quietDeferral(null, now, await holidayBlocks(conv.businessId, now));
+    const deferTo = isMetaTestPhone(payload.mobile) ? null : quietDeferral(null, now, await holidayBlocks(conv.businessId, now));
     if (deferTo) {
       await prisma.waBotMessage.update({ where: { id: rowId }, data: { kind: META_FIRST_KINDS.pending, text: JSON.stringify({ ...payload, sendAt: deferTo.toISOString() }) } });
       return { status: "deferred", reason: deferTo.toISOString() };

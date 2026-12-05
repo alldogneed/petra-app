@@ -79,6 +79,18 @@ describe("Or's 4 checks", () => {
     expect(d2.action === "wait" && d2.until.getTime()).toBe(il("2026-10-28", "08:00").getTime());
   });
 
+  it("test phone (ignoreQuietHours): reminder on Shabbat and at night, closing 2h after it", () => {
+    const sat = il("2026-12-05", "11:00"); // Saturday
+    const msgs = conv(sat);
+    expect(decide(msgs, at(sat, 6 * min)).action).toBe("wait"); // regular phone: no reminder on Shabbat
+    const ignore = (m: NudgeMessage[], now: Date) => decideNudge({ status: "active", lastHumanAt: null, messages: m, now, ignoreQuietHours: true });
+    expect(ignore(msgs, at(sat, 6 * min))).toEqual({ action: "nudge", anchorId: "b1" });
+    const nudge: NudgeMessage = { id: "n1", role: "assistant", kind: NUDGE_KIND, text: "?", createdAt: at(sat, 6 * min) };
+    expect(ignore([...msgs, nudge], at(nudge.createdAt, CLOSE_AFTER_NUDGE_MS))).toEqual({ action: "close", anchorId: "n1" });
+    const night = il("2026-10-27", "23:10");
+    expect(ignore(conv(night), at(night, 6 * min))).toEqual({ action: "nudge", anchorId: "b1" });
+  });
+
   it('"תודה" → nothing', () => {
     const msgs = conv(t0, { userText: "תודה רבה!", botText: "בשמחה. יש עוד משהו שאפשר לעזור?" });
     expect(decide(msgs, at(t0, 10 * min)).action).toBe("none");

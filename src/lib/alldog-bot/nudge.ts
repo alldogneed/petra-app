@@ -20,6 +20,7 @@ import { addressStyleFor } from "@/lib/alldog-bot/address";
 import { botMayReply, currentSession, customerWords } from "@/lib/alldog-bot/logic";
 import { detectLanguage, partialClosingIn } from "@/lib/alldog-bot/language";
 import { holidayBlocks } from "@/lib/alldog/holidays";
+import { isMetaTestPhone } from "@/lib/alldog/meta-leads/process-rules";
 import { closingWhenNow, createDbExecutor, nameWasTyped, updateConversationLog, type BotConversationRef } from "@/lib/alldog-bot/actions";
 import { withFact, withoutFact } from "@/lib/alldog-bot/journal";
 import {
@@ -220,7 +221,7 @@ export async function processDueNudges(opts: { budgetMs: number; limit: number }
     out.checked++;
     try {
       const messages = await sessionMessages(conv.id);
-      const d = decideNudge({ status: conv.status, lastHumanAt: conv.lastHumanAt, messages, now: new Date(), holidays });
+      const d = decideNudge({ status: conv.status, lastHumanAt: conv.lastHumanAt, messages, now: new Date(), holidays, ignoreQuietHours: isMetaTestPhone(conv.phone) });
       if (d.action === "nudge" && (await sendNudge(conv, messages, d.anchorId)) === "sent") out.nudged++;
       if (d.action === "close" && (await closePartial(conv, messages, d.anchorId)) === "closed") out.closed++;
     } catch (err) {
