@@ -138,6 +138,10 @@ export async function resumeBot(businessId: string, leadId: string): Promise<voi
     where: { id: conv.id, businessId, status: "handoff" },
     data: { status: "active", resumedAt: new Date() },
   });
+  // Part 3: "החזר לבוט" ends an "אני מטפלת" — the button can be used again on the next handoff.
+  await prisma.waBotMessage
+    .updateMany({ where: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND }, data: { kind: `${META_REP_TOOK_KIND}_ended` } })
+    .catch(() => {});
   if (conv.leadId) await addLeadCallLog(conv.leadId, "[וואטסאפ · בוט] הוחזר לבוט מכרטיס הליד").catch(() => {});
 }
 
@@ -172,14 +176,16 @@ export async function takeConversation(businessId: string, leadId: string, by: {
   if (already) return;
   const name = by.name.trim().slice(0, 80) || "נציגה";
   const now = new Date();
-  await prisma.waBotMessage.create({ data: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND, text: name } });
-  // Handoff = the bot is fully silent for a Meta lead (part 1); no first message, no nudges.
+  // Handoff first (the marker after it: a failed update never leaves "taken" with the bot still live).
+  // Handoff = the bot is fully silent for a Meta lead (part 1); no first message, no nudges, and the
+  // form-lead / missed-call queues skip a handoff conversation at send time.
   if (conv.status !== "handoff") {
     await prisma.waBotConversation.updateMany({
       where: { id: conv.id, businessId, status: { not: "stopped" } },
       data: { status: "handoff", handoffAt: now, handoffNotifiedAt: now, handoffAckAt: null },
     });
   }
+  await prisma.waBotMessage.create({ data: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND, text: name } });
   // The queued first template (not sent yet) is cancelled.
   const { META_FIRST_KINDS } = await import("@/lib/alldog/meta-leads/first-message");
   const pending = await prisma.waBotMessage.findMany({ where: { conversationId: conv.id, role: "system", kind: META_FIRST_KINDS.pending }, select: { id: true, text: true } });

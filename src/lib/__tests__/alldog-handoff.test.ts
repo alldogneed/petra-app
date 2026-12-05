@@ -16,7 +16,7 @@ jest.mock("@/lib/prisma", () => {
       update: (...a: unknown[]) => mockConvUpdate(...a),
       updateMany: (...a: unknown[]) => mockConvUpdateMany(...a),
     },
-    waBotMessage: { create: (...a: unknown[]) => mockMsgCreate(...a), findMany: jest.fn(async () => []) },
+    waBotMessage: { create: (...a: unknown[]) => mockMsgCreate(...a), findMany: jest.fn(async () => []), updateMany: jest.fn(async () => ({ count: 0 })) },
   };
   return { __esModule: true, default: prisma, prisma };
 });

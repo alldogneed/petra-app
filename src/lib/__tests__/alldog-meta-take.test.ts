@@ -50,7 +50,7 @@ jest.mock("@/lib/alldog/leads", () => ({
   addLeadCallLog: jest.fn(async (_id: string, text: string) => store.callLogs.push(text)),
 }));
 
-import { getBotConversationForLead, takeConversation, META_REP_TOOK_KIND } from "@/lib/alldog-bot/rep";
+import { getBotConversationForLead, resumeBot, takeConversation, META_REP_TOOK_KIND } from "@/lib/alldog-bot/rep";
 import { META_FIRST_KINDS } from "@/lib/alldog/meta-leads/first-message";
 import { ServiceError } from "@/services/types";
 
@@ -105,6 +105,15 @@ describe("\"אני מטפלת\" (part 3)", () => {
     view = await getBotConversationForLead("biz", "lead-1");
     expect(view).toMatchObject({ status: "handoff", canTake: false, takenBy: "רחלי", autoResumeAt: null });
     expect(view!.messages.some((m) => m.kind === META_REP_TOOK_KIND)).toBe(false); // system rows stay hidden
+  });
+
+  it("take → \"החזר לבוט\" → the bot answers again and the button is back (no stale \"taken\" state)", async () => {
+    await takeConversation("biz", "lead-1", RACHELI);
+    await resumeBot("biz", "lead-1");
+    expect(store.convs[0].status).toBe("active");
+    expect(await getBotConversationForLead("biz", "lead-1")).toMatchObject({ canTake: true, takenBy: null });
+    await takeConversation("biz", "lead-1", { userId: "u-other", name: "אחרת" });
+    expect(await getBotConversationForLead("biz", "lead-1")).toMatchObject({ status: "handoff", takenBy: "אחרת" });
   });
 
   it("merged lead (old source, Meta intake linked) → allowed", async () => {
