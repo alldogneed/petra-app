@@ -16,6 +16,7 @@ describe("Meta template catalog", () => {
       "petra_appointment_reminder_v2", "petra_appointment_reminder", "petra_lead_followup_notice", "petra_lead_followup",
       "petra_boarding_checkout_v2", "petra_boarding_checkout", "petra_boarding_stay_summary", "petra_boarding_thank_you_v2",
       "petra_boarding_thank_you", "petra_appointment_confirmation_v2", "petra_appointment_confirmation",
+      "petra_payment_request",
     ]);
     const catalog = new Set(PETRA_TEMPLATE_CATALOG.map((t) => t.name));
     const missing = Object.values(META_TEMPLATES).flat().filter((n) => !legacy.has(n) && !catalog.has(n));

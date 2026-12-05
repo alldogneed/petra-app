@@ -42,6 +42,12 @@ export const META_TEMPLATES = {
   contractToSign: ["petra_contract_to_sign"],
   vaccinationReminder: ["petra_vaccination_reminder"],
   petBirthday: ["petra_pet_birthday"],
+  /**
+   * Hand-made, approved (not in the catalog): {{1}} name · {{2}} service · {{3}} total ·
+   * {{4}} payment link · {{5}} business phone. Automatic send (payment-request.ts) + the
+   * order dialog's "שלח מהמספר של פטרה" (נדב 4/12/2026).
+   */
+  paymentRequest: ["petra_payment_request"],
   /** "generic" vertical twins of appointmentReminder / appointmentConfirmation (same params as v2) — adaptChainForVertical() */
   genericMeetingReminder: ["petra_meeting_reminder"],
   genericMeetingConfirmation: ["petra_meeting_confirmation"],
@@ -76,6 +82,11 @@ export function contractToSignChain(p: { customerName: string; businessName: str
 /** {{1}} name · {{2}} vaccine · {{3}} pet · {{4}} expiry date */
 export function vaccinationReminderChain(p: { customerName: string; vaccineLabel: string; petName: string; expiry: string }): TemplateStep[] {
   return single(META_TEMPLATES.vaccinationReminder[0], [p.customerName, p.vaccineLabel, p.petName, p.expiry]);
+}
+
+/** {{1}} name · {{2}} service · {{3}} total · {{4}} link(s) · {{5}} phone (see payment-request-template.ts) */
+export function paymentRequestChain(params: string[]): TemplateStep[] {
+  return single(META_TEMPLATES.paymentRequest[0], params);
 }
 
 /** {{1}} pet · {{2}} age sentence · {{3}} business name */

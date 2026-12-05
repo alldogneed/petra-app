@@ -15,9 +15,10 @@ import { useVertical } from "@/hooks/useVertical";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Copy, ExternalLink, Link2, Send, X, AlertTriangle } from "lucide-react";
+import { Copy, ExternalLink, Link2, Send, X, AlertTriangle, Loader2, MessageCircle } from "lucide-react";
 import { buildWhatsAppUrl } from "@/lib/utils";
 import { PetraLoader } from "@/components/ui/PetraLoader";
+import { usePermissions } from "@/hooks/usePermissions";
 
 export interface PaymentRequestOrder {
   id: string;
@@ -108,6 +109,35 @@ export function PaymentRequestDialog({ order, onClose }: { order: PaymentRequest
   const phone = order.customer.phone?.trim() ?? "";
   const waUrl = phone && text ? buildWhatsAppUrl(phone, text) : "";
 
+  // "שלח מהמספר של פטרה" — approved template, reaches customers outside the 24h window (נדב 4/12/2026).
+  const { canSendMessages, canWritePayments } = usePermissions();
+  const canSendFromPetra = !!phone && links.length > 0 && canSendMessages && canWritePayments;
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  async function sendFromPetra() {
+    if (sending) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/payment-request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, link: productLinks.length === 0 ? stripeLink ?? undefined : undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSendError(data?.error || "השליחה נכשלה");
+        return;
+      }
+      toast.success(data?.delivery === "read" || data?.delivery === "delivered" ? "דרישת התשלום נמסרה ללקוח בוואטסאפ" : "דרישת התשלום נשלחה ללקוח בוואטסאפ");
+      onClose();
+    } catch {
+      setSendError("השליחה נכשלה — בדקו את החיבור ונסו שוב");
+    } finally {
+      setSending(false);
+    }
+  }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -167,11 +197,29 @@ export function PaymentRequestDialog({ order, onClose }: { order: PaymentRequest
               <p className="text-xs text-red-600 mt-2">ללקוח אין מספר טלפון — העתיקו את ההודעה ושלחו בדרך אחרת.</p>
             )}
 
+            {canSendFromPetra && (
+              <p className="text-xs text-petra-muted mt-2">
+                &quot;שלח מהמספר של פטרה&quot; שולח את קישור התשלום בנוסח הקבוע שאושר בוואטסאפ, ומגיע גם ללקוח שלא כתב לאחרונה. העריכה בתיבה חלה על &quot;פתח בוואטסאפ&quot;.
+              </p>
+            )}
+            {sendError && (
+              <p className="text-xs text-red-600 mt-2 flex items-start gap-1.5" role="alert">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                {sendError}
+              </p>
+            )}
+
             <div className="flex flex-wrap justify-end gap-2 mt-4">
               <button type="button" onClick={copy} className="btn-secondary flex items-center gap-1.5">
                 <Copy className="w-4 h-4" />
                 העתק הודעה
               </button>
+              {canSendFromPetra && (
+                <button type="button" onClick={sendFromPetra} disabled={sending} className="btn-secondary flex items-center gap-1.5">
+                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}
+                  {sending ? "שולח…" : "שלח מהמספר של פטרה"}
+                </button>
+              )}
               {waUrl ? (
                 <a
                   href={waUrl}
