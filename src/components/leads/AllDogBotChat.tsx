@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Bot, Send, UserRound } from "lucide-react";
+import { Bot, Hand, Send, UserRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePermissions } from "@/hooks/usePermissions";
 import { autoMessageLabel } from "@/lib/alldog/missed-call-labels";
@@ -20,6 +20,8 @@ interface BotConversationView {
   canReply: boolean;
   lastInboundAt: string | null;
   autoResumeAt: string | null;
+  canTake?: boolean;
+  takenBy?: string | null;
   messages: Array<{ id: string; role: string; kind: string; text: string; createdAt: string; mediaUrl?: string | null }>;
 }
 
@@ -85,10 +87,21 @@ export function AllDogBotChat({ leadId }: { leadId: string }) {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const take = useMutation({
+    mutationFn: () => post(leadId, { action: "take" }),
+    onSuccess: (c) => {
+      qc.setQueryData(key, c);
+      toast.success("השיחה אצלך · הבוט לא יענה יותר");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
   if (!conv) return null;
 
   const statusLine =
-    conv.status === "handoff"
+    conv.status === "handoff" && conv.takenBy
+      ? `בטיפול של ${conv.takenBy} · הבוט לא עונה`
+      : conv.status === "handoff"
       ? `אצל נציגה${conv.autoResumeAt ? ` · חוזר לבוט אוטומטית ${timeFmt.format(new Date(conv.autoResumeAt))}` : ""}`
       : conv.status === "stopped"
         ? "הלקוח ביקש להפסיק"
@@ -112,6 +125,16 @@ export function AllDogBotChat({ leadId }: { leadId: string }) {
             {statusLine}
           </div>
         </div>
+        {conv.canTake && (
+          <button
+            type="button"
+            className="btn-primary text-xs"
+            disabled={take.isPending}
+            onClick={() => take.mutate()}
+          >
+            <Hand className="w-3.5 h-3.5" /> אני מטפלת
+          </button>
+        )}
         {conv.status === "handoff" && (
           <button
             type="button"

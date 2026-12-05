@@ -4,13 +4,14 @@ export const dynamic = "force-dynamic";
  * GET  /api/leads/[id]/whatsapp-bot → { conversation } (404 when there is none / not AllDog)
  * POST /api/leads/[id]/whatsapp-bot { action: "send", text } → rep reply through the bot number (MESSAGES_SEND)
  *                                   { action: "resume" }       → "החזר לבוט"
+ *                                   { action: "take" }         → "אני מטפלת" (Meta leads, part-1 flag on)
  * Auth: VIEW_LEADS (like the rest of /api/leads/**); businessId from the session only.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { isGuardError, requireBusinessPermission } from "@/lib/auth-guards";
 import { TENANT_PERMS, sessionHasTenantPermission } from "@/lib/permissions";
 import { ServiceError } from "@/services/types";
-import { getBotConversationForLead, resumeBot, sendRepMessage } from "@/lib/alldog-bot/rep";
+import { getBotConversationForLead, resumeBot, sendRepMessage, takeConversation } from "@/lib/alldog-bot/rep";
 import { serviceErrorResponse } from "../meetings/errors";
 
 export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
@@ -40,6 +41,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       await sendRepMessage(auth.businessId, params.id, text);
     } else if (action === "resume") {
       await resumeBot(auth.businessId, params.id);
+    } else if (action === "take") {
+      await takeConversation(auth.businessId, params.id, { userId: auth.session.user.id, name: auth.session.user.name ?? "" });
     } else {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
     }

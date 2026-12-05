@@ -4,6 +4,9 @@
  *   sendRepMessage()             → free text through the bot number (24h window), stored as role "human";
  *                                  the conversation is (or stays) in handoff, auto-resume counts from now
  *   resumeBot()                  → "החזר לבוט": handoff → active
+ *   takeConversation()           → part 3 "אני מטפלת" (Meta leads, ALLDOG_META_BOT_RULES_ENABLED only):
+ *                                  handoff + bot silent, queued first message cancelled, journal, the
+ *                                  lead's open tasks assigned to the clicker. Nothing is sent to the customer.
  * AllDog only (ALLDOG_BUSINESS_ID + ALLDOG_WA_BOT_ENABLED); every query is scoped by businessId.
  */
 import { CLOSED_PARTIAL_STATUS } from "@/lib/alldog-bot/nudge-rules";
@@ -40,6 +43,10 @@ export interface BotConversationView {
   canReply: boolean;
   lastInboundAt: string | null;
   autoResumeAt: string | null;
+  /** Part 3: the "אני מטפלת" button is shown (flag on + Meta lead + not taken yet + not stopped). */
+  canTake: boolean;
+  /** Part 3: who clicked "אני מטפלת" (null = nobody yet). */
+  takenBy: string | null;
   messages: Array<{ id: string; role: string; kind: string; text: string; createdAt: string; mediaUrl?: string | null }>;
 }
 
@@ -76,13 +83,19 @@ export async function getBotConversationForLead(businessId: string, leadId: stri
   const { mediaRefsFor } = await import("@/lib/alldog-bot/images");
   const mediaIds = rows.filter((r) => r.role === "user" && (r.kind === "image" || r.kind === "media")).map((r) => r.id);
   const refs = await mediaRefsFor(conv.id, mediaIds);
-  const resume = autoResumeAt(conv);
+  const { metaRulesApply } = await import("@/lib/alldog-bot/meta-conversation");
+  const meta = await metaRulesApply(conv);
+  // Part 1: a Meta conversation never goes back to the bot on its own → no auto-resume time shown.
+  const resume = meta ? null : autoResumeAt(conv);
+  const take = await takeState(conv, meta);
   return {
     id: conv.id,
     status: conv.status,
     canReply: isWithin24hWindow(conv.lastInboundAt),
     lastInboundAt: conv.lastInboundAt?.toISOString() ?? null,
     autoResumeAt: resume && resume.getTime() > 0 ? resume.toISOString() : null,
+    canTake: take.canTake,
+    takenBy: take.takenBy,
     // Item 32: our missed-call template shows as the text the customer got (legacy copies included).
     messages: rows.reverse().map((r) => ({
       ...displayMissedCallMessage(r),
@@ -126,4 +139,70 @@ export async function resumeBot(businessId: string, leadId: string): Promise<voi
     data: { status: "active", resumedAt: new Date() },
   });
   if (conv.leadId) await addLeadCallLog(conv.leadId, "[וואטסאפ · בוט] הוחזר לבוט מכרטיס הליד").catch(() => {});
+}
+
+/** Part 3 marker: a persistent system row (no new column) holding who took the conversation. */
+export const META_REP_TOOK_KIND = "meta_rep_took";
+
+async function takeState(conv: { id: string; status: string }, meta: boolean): Promise<{ canTake: boolean; takenBy: string | null }> {
+  if (!meta) return { canTake: false, takenBy: null };
+  const took = await prisma.waBotMessage.findFirst({
+    where: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND },
+    orderBy: { createdAt: "asc" },
+    select: { text: true },
+  });
+  if (took) return { canTake: false, takenBy: took.text || "נציגה" };
+  return { canTake: conv.status !== "stopped", takenBy: null };
+}
+
+/**
+ * Part 3 "אני מטפלת" (Or, 5.12): a rep takes a Meta lead's WhatsApp conversation.
+ * Only with ALLDOG_META_BOT_RULES_ENABLED and only for a Meta lead (created or merged — LeadIntake link).
+ * Idempotent: a second click (by anyone) changes nothing. Never sends anything to the customer.
+ */
+export async function takeConversation(businessId: string, leadId: string, by: { userId: string; name: string }): Promise<void> {
+  const conv = await findConversation(businessId, leadId);
+  if (!conv) throw new ServiceError("אין שיחת וואטסאפ עם הבוט לליד הזה", "NOT_FOUND");
+  const { metaRulesApply } = await import("@/lib/alldog-bot/meta-conversation");
+  if (!(await metaRulesApply(conv))) throw new ServiceError("הכפתור זמין רק ללידים ממטה", "CONFLICT");
+  if (conv.status === "stopped") throw new ServiceError("הלקוח ביקש להפסיק לקבל הודעות", "CONFLICT");
+  const { claimOnce } = await import("@/lib/rate-limit");
+  if (!(await claimOnce(`alldog-meta-take:${conv.id}`, 60))) return; // a double click
+  const already = await prisma.waBotMessage.findFirst({ where: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND }, select: { id: true } });
+  if (already) return;
+  const name = by.name.trim().slice(0, 80) || "נציגה";
+  const now = new Date();
+  await prisma.waBotMessage.create({ data: { conversationId: conv.id, role: "system", kind: META_REP_TOOK_KIND, text: name } });
+  // Handoff = the bot is fully silent for a Meta lead (part 1); no first message, no nudges.
+  if (conv.status !== "handoff") {
+    await prisma.waBotConversation.updateMany({
+      where: { id: conv.id, businessId, status: { not: "stopped" } },
+      data: { status: "handoff", handoffAt: now, handoffNotifiedAt: now, handoffAckAt: null },
+    });
+  }
+  // The queued first template (not sent yet) is cancelled.
+  const { META_FIRST_KINDS } = await import("@/lib/alldog/meta-leads/first-message");
+  const pending = await prisma.waBotMessage.findMany({ where: { conversationId: conv.id, role: "system", kind: META_FIRST_KINDS.pending }, select: { id: true, text: true } });
+  for (const row of pending) {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(row.text) as Record<string, unknown>;
+    } catch {
+      // keep the row's old text out — it is cancelled either way
+    }
+    await prisma.waBotMessage.updateMany({
+      where: { id: row.id, kind: META_FIRST_KINDS.pending },
+      data: { kind: META_FIRST_KINDS.skipped, text: JSON.stringify({ ...payload, reason: "rep_took" }) },
+    });
+  }
+  const targetLeadId = conv.leadId ?? leadId;
+  // Lead has no assignee field → the lead's open tasks go to the rep who took it.
+  const moved = await prisma.task.updateMany({
+    where: { businessId, relatedEntityType: "LEAD", relatedEntityId: targetLeadId, status: { in: ["OPEN", "IN_PROGRESS"] } },
+    data: { assigneeUserId: by.userId },
+  });
+  const parts = [`[וואטסאפ] ${name} לחצה "אני מטפלת" — הבוט לא יענה יותר בשיחה הזו`];
+  if (pending.length) parts.push("ההודעה הראשונה שחיכתה לשליחה בוטלה");
+  if (moved.count) parts.push(`${moved.count} משימות פתוחות הועברו אליה`);
+  await addLeadCallLog(targetLeadId, parts.join(" · ")).catch(() => {});
 }
