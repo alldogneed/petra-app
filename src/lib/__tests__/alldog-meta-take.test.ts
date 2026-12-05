@@ -37,7 +37,7 @@ const mockPrisma: Row = {
   waBotConversation: table(() => store.convs),
   waBotMessage: table(() => store.msgs),
   task: table(() => store.tasks),
-  leadStage: { findMany: jest.fn(async () => []) },
+  leadStage: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => ({ isWon: false, isLost: false })) },
   availabilityBlock: { findMany: jest.fn(async () => []) },
 };
 jest.mock("@/lib/prisma", () => ({ __esModule: true, default: mockPrisma, prisma: mockPrisma }));
