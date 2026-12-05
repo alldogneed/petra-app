@@ -116,6 +116,7 @@ import { scheduleMissedCallWhatsApp } from "@/lib/alldog/missed-call-wa";
 import { resolveLeadForContact } from "@/lib/alldog/leads";
 import { FORM_LEAD_KINDS } from "@/lib/alldog/form-lead-rules";
 import { MISSED_CALL_KINDS } from "@/lib/alldog/missed-call-rules";
+import { decideNudge } from "@/lib/alldog-bot/nudge-rules";
 
 const NOW = new Date("2026-12-08T21:10:00Z"); // Tue 23:10 Israel
 const H = 60 * 60 * 1000;
@@ -320,5 +321,36 @@ describe("existing customer fills the Meta form", () => {
     expect(db.tasks).toHaveLength(1);
     expect(db.tasks[0].assigneeUserId).toBe("u-racheli");
     expect(db.tasks[0].title).toContain("לקוח קיים");
+  });
+});
+
+describe("customer asked to stop (msg #9) and the Meta lead was closed → the bot never writes first", () => {
+  beforeEach(() => {
+    db.leads[0].stage = "lost";
+    db.leads[0].createdAt = ago(40 * 24 * H);
+    db.leads[0].lastContactedAt = ago(35 * 24 * H);
+    conv({ status: "stopped", lastInboundAt: ago(35 * 24 * H) });
+  });
+
+  it.each([["flag on"], ["flag off"]])("%s: regular rules now, and still: no missed-call message, no website opening, no Meta template, no reminder", async (mode) => {
+    if (mode === "flag on") flagOn();
+    expect(await metaRulesApply(convRef())).toBe(false); // closed → back to the regular behaviour
+    expect(await missedCall()).toMatchObject({ status: "skipped", reason: "stopped" });
+    const { r } = await websiteForm();
+    expect(r.status).toBe("skipped");
+    expect(
+      await scheduleMetaFirstMessage({ businessId: "biz", leadId: "meta-lead", intakeId: "i2", waId: WA, mobile: MOBILE, firstName: "דנה", problem: null, test: false, processedAt: NOW }),
+    ).toMatchObject({ status: "skipped", reason: "stopped" });
+    expect(decideNudge({ status: "stopped", lastHumanAt: null, messages: [{ role: "assistant", kind: "", text: "?", createdAt: ago(1 * H) }] as any, now: NOW })).toMatchObject({ action: "none" });
+    expect(db.msgs).toHaveLength(0); // nothing queued
+    expect(db.convs[0].status).toBe("stopped");
+    expect(sendTemplateSteps).not.toHaveBeenCalled();
+  });
+
+  it("a new website lead later (no earlier lead left) is still blocked by the stopped conversation", async () => {
+    db.leads = [];
+    const r = await scheduleFormLeadWhatsApp({ businessId: "biz", leadId: "new-lead", name: "דנה כהן", phone: MOBILE, source: "אתר · טופס צור קשר", createdAt: NOW });
+    expect(r).toMatchObject({ status: "skipped", reason: "stopped" });
+    expect(db.msgs).toHaveLength(0);
   });
 });
