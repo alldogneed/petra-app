@@ -21,7 +21,7 @@ export interface Turn {
   text: string;
 }
 
-const IDENTITY_LINE_RE = /העוזר המנהלתי|אני בוט|אני לא בן אדם/u;
+const IDENTITY_LINE_RE = /העוזר המנהלתי|עוזר אוטומטי|אני בוט|אני לא בן אדם/u;
 /** Questions that collect the basics (name, dog, area, breed, age, how long) — not professional ones. */
 const BASICS_QUESTION_RE =
   /שם\s+(?:מלא|המשפחה|הכלב|הכלבה)|איך\s+קוראים|באיזו\s+עיר|איזו\s+עיר|איפה\s+(?:את|אתה|אתם|גרים|גרה|גר)|שכונה|אזור|גזע|בן\s+כמה|בת\s+כמה|גיל|כמה\s+זמן\s+(?:הוא|היא)\s+(?:אצל|איתכם|איתך)|מאיפה/u;

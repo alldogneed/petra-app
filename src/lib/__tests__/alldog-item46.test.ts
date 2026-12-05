@@ -1,5 +1,5 @@
 /** Item 46 (review of 29/11–3/12): a doubled greeting and a Hebrew closing in an English chat. */
-import { enforceOpening, isLinkOnly, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
+import { enforceOpening, isLinkOnly, FIRST_CONTENT_QUESTION, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
 import { detectLanguage, echoesBot } from "@/lib/alldog-bot/language";
 
 describe("1. no doubled greeting (1953, 2/12)", () => {
@@ -9,7 +9,8 @@ describe("1. no doubled greeting (1953, 2/12)", () => {
     expect(enforceOpening(true, "https://youtube.com/shorts/VYLB7itKq7U", "היי, מה קורה?")).toBe(OPENING_LINE);
   });
   it("a bare greeting the model wrote is not sent after the greeting", () => {
-    expect(enforceOpening(true, "הכלב נובח כל הלילה", "היי, מה קורה?")).toBe(OPENING_LINE);
+    // Or's test 5.12: the first message already told about the dog → the first question, not "אשמח לשמוע בקצרה".
+    expect(enforceOpening(true, "הכלב נובח כל הלילה", "היי, מה קורה?")).toBe(`${OPENING_GREETING}\n\n${FIRST_CONTENT_QUESTION}`);
     expect(enforceOpening(true, "הכלב נובח כל הלילה", "היי, מה קורה?\nאיך קוראים לכלב?")).toBe(`${OPENING_GREETING}\n\nאיך קוראים לכלב?`);
     expect(enforceOpening(true, "הכלב נובח כל הלילה", "איך קוראים לכלב?")).toBe(`${OPENING_GREETING}\n\nאיך קוראים לכלב?`);
   });

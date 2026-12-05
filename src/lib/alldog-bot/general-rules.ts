@@ -224,7 +224,11 @@ export function alreadyWithRep(raw: string): "talking" | "met" | null {
   if (!t || repCallbackMissed(t) || NEGATED_CONTACT_RE.test(t) || WISH_CONTACT_RE.test(t)) return null;
   // Item 44: a description of the dog ("נובח כשמישהו מדבר איתי") is never "already with a rep".
   if (/(?:נובח|נובחת|נביחות|קופץ|קופצת|תוקף|תוקפת|מתנפל|נוהם|מגרגר)[^.?!]{0,60}(?:מדבר|מדברת|מדברים|מתקרב)/u.test(t)) return null;
-  const talking = REP_TALKING_RE.test(t);
+  // Or's test, 5.12 (voice): "מתי הנציגה מדברת איתי? … יותר מאוחר?" is a question about the callback,
+  // not a report that a rep is already talking → only sentences that are not questions count.
+  const talking = raw
+    .split(/(?<=[?!.\n])/)
+    .some((s) => !/\?/.test(s) && !/(?:^|\s)(?:מתי|האם|כמה\s+זמן|עד\s+מתי)(?=\s|$)/u.test(clean(s)) && REP_TALKING_RE.test(clean(s)));
   if (REP_MET_RE.test(t) && (talking || /קבענו|קבעתי|נקבע/u.test(t))) return "met";
   return talking ? "talking" : null;
 }
@@ -240,7 +244,7 @@ export function repMissedLine(gender: Gender): string {
 
 /** A message with a question in it (the bot answers it) vs. plain details (only the short ack). */
 export function isQuestion(raw: string): boolean {
-  return /\?|^(?:מה|איך|כמה|מתי|למה|האם|איפה|מי)\s/u.test(clean(raw));
+  return /\?|^(?:(?:על|עם|ב|מ)\s*)?(?:מה|איך|כמה|מתי|למה|האם|איפה|מי|איזה|איזו|אילו)\s/u.test(clean(raw));
 }
 
 // ─── 5. Who calls back: always "נציגת AllDog" ─────────────────────────────────
