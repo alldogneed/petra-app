@@ -389,7 +389,7 @@ async function ingestMessage(
   };
 }
 
-/** Or's "#reset": the conversation starts over (messages deleted, lead link + handoff state cleared; the lead itself stays). */
+/** Or's "#reset": the conversation starts over (messages deleted, lead link + handoff state cleared). The lead is closed after the response (reset-lead.ts). */
 async function resetConversation(conversationId: string): Promise<void> {
   await prisma.waBotMessage.deleteMany({ where: { conversationId } });
   await prisma.waBotConversation.update({
@@ -424,8 +424,16 @@ async function latestInboundId(conversationId: string): Promise<string | null> {
 export async function processInbound(item: PendingInbound): Promise<void> {
   try {
     if (item.mode === "reset") {
-      const conv = await prisma.waBotConversation.findUnique({ where: { id: item.conversationId }, select: { phone: true } });
-      if (conv) await sendText(conv.phone, RESET_CONFIRMATION);
+      const conv = await prisma.waBotConversation.findUnique({ where: { id: item.conversationId }, select: { phone: true, businessId: true } });
+      if (conv) {
+        const { closeTestLeadOnReset } = await import("@/lib/alldog-bot/reset-lead");
+        const closed = await closeTestLeadOnReset(conv.businessId, conv.phone).catch((err) => {
+          console.warn(`${LOG} #reset — closing the test lead failed`, err instanceof Error ? err.message : err);
+          return null;
+        });
+        if (closed) console.log(`${LOG} ${maskPhone(conv.phone)} #reset — lead ${closed.status}`);
+        await sendText(conv.phone, RESET_CONFIRMATION);
+      }
       return;
     }
     const state = await prisma.waBotConversation.findUnique({ where: { id: item.conversationId }, select: { status: true } });
