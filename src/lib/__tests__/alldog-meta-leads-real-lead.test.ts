@@ -67,6 +67,7 @@ const alertNewLeadIfEnabled = jest.fn(async (_b: string, _l: Record<string, unkn
 jest.mock("@/lib/lead-alert", () => ({ alertNewLeadIfEnabled: (b: string, l: Record<string, unknown>) => alertNewLeadIfEnabled(b, l) }));
 
 import { processMetaIntakes } from "@/lib/alldog/meta-leads/process";
+import { metaRulesApply } from "@/lib/alldog-bot/meta-conversation";
 
 const ENV = { ...process.env };
 function intake(parsed: Row, over: Row = {}): Row {
@@ -207,5 +208,27 @@ describe("Meta intake → real createLead", () => {
     // A second run claims nothing (the row is done) → still one alert.
     await processMetaIntakes({ now: new Date() });
     expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
+  });
+
+  it("Meta form merged into an existing bot lead → the part-1 rules apply to that conversation (flag on only)", async () => {
+    // stage-open: the mock leadStage.findMany returns "stage-new" for every query (= closed).
+    store.leads.push({ id: "old", businessId: "biz", name: "דנה כהן", phone: "0541234567", source: "וואטסאפ · בוט", stage: "stage-open", lastContactedAt: null, createdAt: new Date(Date.now() - 86_400_000), customerId: null });
+    store.intakes.push(intake({ fullName: "דנה כהן", phone: "0541234567" }));
+    const r = await processMetaIntakes({ now: new Date() });
+    expect(r).toMatchObject({ created: 0, merged: 1, failed: 0 });
+    expect(store.leads).toHaveLength(1);
+    expect(store.leads[0].source).toBe("וואטסאפ · בוט"); // the old source stays — detection must not rely on it
+    expect(store.intakes[0].leadId).toBe("old");
+
+    const conv = { businessId: "biz", phone: "972541234567", leadId: "old" };
+    expect(await metaRulesApply(conv)).toBe(false); // flag off → nothing changes
+    process.env.ALLDOG_META_BOT_RULES_ENABLED = "true";
+    try {
+      expect(await metaRulesApply(conv)).toBe(true);
+      expect(await metaRulesApply({ ...conv, leadId: null })).toBe(true); // conversation not linked yet → found by phone
+      expect(await metaRulesApply({ businessId: "biz", phone: "972549999999", leadId: "other" })).toBe(false); // no Meta intake
+    } finally {
+      delete process.env.ALLDOG_META_BOT_RULES_ENABLED;
+    }
   });
 });
