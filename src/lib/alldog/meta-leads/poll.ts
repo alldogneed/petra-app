@@ -298,8 +298,12 @@ export function tokenExpiryProblem(
   return null;
 }
 
-/** Templates the Meta flow sends; their status goes into the daily check when ALLDOG_WA_WABA_ID is set. */
-export const META_FLOW_TEMPLATES = ["meta_lead_first_contact", "meta_lead_first_contact_basic", "meta_lead_reminder"];
+/**
+ * Templates whose status goes into the daily check when ALLDOG_WA_WABA_ID is set. Listed here = status
+ * reported only; nothing sends meta_lead_reminder until it is APPROVED and Or says so (5.12).
+ * sales_call_reminder = the call reminder of part 6.
+ */
+export const META_FLOW_TEMPLATES = ["meta_lead_first_contact", "meta_lead_first_contact_basic", "meta_lead_reminder", "sales_call_reminder"];
 
 async function templateStatuses(fetchFn: FetchFn): Promise<Record<string, string> | null> {
   const waba = readEnv("ALLDOG_WA_WABA_ID");
