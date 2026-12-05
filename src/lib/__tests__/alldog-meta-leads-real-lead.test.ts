@@ -63,6 +63,8 @@ jest.mock("@/lib/alldog-bot/wa", () => ({ sendTemplateSteps: jest.fn() }));
 const scheduleMetaFirstMessage = jest.fn(async (_i: Record<string, unknown>) => ({ status: "scheduled" }));
 jest.mock("@/lib/alldog/meta-leads/first-message", () => ({ scheduleMetaFirstMessage: (i: Record<string, unknown>) => scheduleMetaFirstMessage(i) }));
 jest.mock("@/lib/reminder-service", () => ({ ...jest.requireActual("@/lib/reminder-service"), scheduleLeadFollowup: jest.fn(async () => undefined) }));
+const alertNewLeadIfEnabled = jest.fn(async (_b: string, _l: Record<string, unknown>) => undefined);
+jest.mock("@/lib/lead-alert", () => ({ alertNewLeadIfEnabled: (b: string, l: Record<string, unknown>) => alertNewLeadIfEnabled(b, l) }));
 
 import { processMetaIntakes } from "@/lib/alldog/meta-leads/process";
 
@@ -96,6 +98,7 @@ beforeEach(() => {
   store.tasks = [];
   store.intakes = [];
   scheduleMetaFirstMessage.mockClear();
+  alertNewLeadIfEnabled.mockClear();
   process.env = { ...ENV, ALLDOG_META_LEADS_ENABLED: "true" };
   delete process.env.ALLDOG_META_LEADS_WA_ENABLED;
 });
@@ -194,5 +197,15 @@ describe("Meta intake → real createLead", () => {
     expect(store.intakes[0].status).toBe("created");
     expect(scheduleMetaFirstMessage).toHaveBeenCalledTimes(1);
     expect(scheduleMetaFirstMessage.mock.calls[0][0].firstName).toBe(first);
+  });
+
+  it("new lead → one \"ליד חדש נכנס\" alert with the form details; a second run → none", async () => {
+    store.intakes.push(intake({ fullName: "דנה כהן", phone: "0541234567" }));
+    await processMetaIntakes({ now: new Date() });
+    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
+    expect(alertNewLeadIfEnabled.mock.calls[0][1]).toMatchObject({ name: "דנה כהן", phone: "0541234567", requestedService: "נביחות", city: "השרון", source: "מטה · טופס" });
+    // A second run claims nothing (the row is done) → still one alert.
+    await processMetaIntakes({ now: new Date() });
+    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
   });
 });

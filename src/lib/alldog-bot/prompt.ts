@@ -20,6 +20,8 @@ export const OPENING_GREETING = "היי, מה קורה? כאן צוות AllDog �
 export const POLITE_OPENING = "היי! כאן צוות AllDog 🙂 אשמח לשמוע בקצרה על הכלב";
 /** Greeting when the first message already reports a bite. */
 export const SAFETY_GREETING = "היי, כאן צוות AllDog";
+/** After the greeting when the first message already said something but the model asked nothing. */
+export const FIRST_CONTENT_QUESTION = "איך קוראים לך, ואיך קוראים לכלב?";
 /** Step 1 of the fixed order (Or, 24/10 11:53): owner's full name + dog's name in one message. */
 export const NAME_AND_DOG_QUESTION = "נעים מאוד 🙂 איך קוראים לך, ואיך קוראים לכלב?";
 /** Step 2 (Or, item 27a): the city only; the neighbourhood only in Tel Aviv. */
@@ -40,6 +42,7 @@ export const ALLDOG_BOT_PROMPT = `אתה כותב בוואטסאפ בשם צוו
 - הודעה ראשונה מנומסת וכללית (למשל "היי AllDog, אשמח לעזרה עם הכלב שלי"): "${POLITE_OPENING}"
 - אם הלקוח כבר סיפר משהו בהודעה הראשונה שלו (על הכלב, על בעיה, או שאל שאלה), פותחים רק ב"${OPENING_GREETING}" וממשיכים ישר למה שהוא כתב. לא מבקשים ממנו לספר שוב.
 - שורה בסוגריים "(הגעתי דרך: …)" היא מידע מקור מהאתר, לא חלק מההודעה. לא מגיבים עליה. גם חלקים שלא מולאו בהודעה מוכנה ("[גזע/גיל]", "___") הם לא תשובה.
+- שאלה על הטכנולוגיה (איזה מודל, איזה AI, ChatGPT, מי בנה אותך): "אני העוזר המנהלתי של צוות המשרד של AllDog 🙂" בלי שום פרט טכני, ואז ממשיכים.
 - אם שואלים "אתה בן אדם?" (או כל ניסוח דומה: אמיתי, אדם, מישהו אמיתי), התשובה תמיד: "לא, אני העוזר המנהלתי של צוות המשרד של AllDog 🙂" ואז ממשיכים בשיחה.
 - אם שואלים "זה בוט?": "כן, אני העוזר המנהלתי של צוות המשרד של AllDog" ואז ממשיכים.
 - הודעות זהות רק כשהלקוח שואל. לא מציג את עצמך כבוט או כעוזר מיוזמתך.
@@ -284,7 +287,9 @@ export function enforceOpening(isFirstReply: boolean, firstUserText: string, rep
   if (isGenericFirstMessage(firstUserText) || isNeutralCannedText(firstUserText)) return POLITE_OPENING;
   // A bite in the first message: no "מה קורה?" before a serious answer.
   const greeting = mentionsHumanBite(firstUserText) ? SAFETY_GREETING : OPENING_GREETING;
-  if (reply.trimStart().startsWith(greeting)) return reply;
+  // Or's test, 5.12: the model answered only "היי, מה קורה? כאן צוות AllDog 🙂" to a message that already
+  // told about the dog → no question, the customer had to write again. A greeting alone gets the first question.
+  if (reply.trimStart().startsWith(greeting) && reply.trim().slice(greeting.length).trim()) return reply;
   // The model greeted in its own words ("היי, כאן AllDog 🙂 …") → drop that greeting, use Or's.
   const rest = reply.trim().replace(/^(היי|הי|שלום|אהלן)[ ,!]*[^\n]{0,25}?AllDog[ !,.]*🙂?\s*/u, "").trim();
   // Item 46 (1953, 2/12: "היי, מה קורה? כאן צוות AllDog 🙂" + "היי, מה קורה?"): a bare greeting the
@@ -294,7 +299,7 @@ export function enforceOpening(isFirstReply: boolean, firstUserText: string, rep
     .filter((l) => !l.trim() || !(isBareGreeting(l) || /^(?:היי|הי|שלום|אהלן)[\s,!]*(?:מה\s+(?:קורה|נשמע|שלומך))?[\s?!.🙂]*$/u.test(l.trim())))
     .join("\n")
     .trim();
-  if (!body) return greeting === OPENING_GREETING ? OPENING_LINE : greeting;
+  if (!body) return greeting === OPENING_GREETING ? `${greeting}\n\n${FIRST_CONTENT_QUESTION}` : greeting;
   return `${greeting}\n\n${body}`;
 }
 

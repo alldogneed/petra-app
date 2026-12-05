@@ -109,6 +109,8 @@ jest.mock("@/lib/alldog-bot/wa", () => ({ sendTemplateSteps: (...a: unknown[]) =
 const alertAllDogFailure = jest.fn(async () => true);
 jest.mock("@/lib/alldog/failure-alerts", () => ({ alertAllDogFailure: (...a: unknown[]) => (alertAllDogFailure as any)(...a) }));
 jest.mock("@/lib/alldog/config", () => ({ allDogBusinessId: () => "biz", voiceAgentSettings: () => ({ salesRepUserId: null }) }));
+const alertNewLeadIfEnabled = jest.fn(async () => undefined);
+jest.mock("@/lib/lead-alert", () => ({ alertNewLeadIfEnabled: (...a: unknown[]) => (alertNewLeadIfEnabled as any)(...a) }));
 
 import { processMetaIntakes } from "@/lib/alldog/meta-leads/process";
 import * as firstMessage from "@/lib/alldog/meta-leads/first-message";
@@ -192,6 +194,17 @@ describe("processMetaIntakes", () => {
     await processMetaIntakes();
     expect(scheduleMetaFirstMessage).not.toHaveBeenCalled();
     expect(db.tasks[0].title).toContain("לקוח קיים");
+  });
+
+  it("merged into an existing lead → no \"ליד חדש נכנס\" alert; a new lead → one", async () => {
+    db.leads.push({ id: "old-lead", createdAt: new Date("2026-11-01"), area: null, problem: null, startTimeframe: null });
+    upsertLeadFromContact.mockImplementationOnce(async () => ({ leadId: "old-lead", created: false }) as any);
+    db.intakes.push(intake());
+    await processMetaIntakes();
+    expect(alertNewLeadIfEnabled).not.toHaveBeenCalled();
+    db.intakes.push(intake());
+    await processMetaIntakes();
+    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
   });
 
   it("3 failed attempts → alert Or + task for Racheli", async () => {

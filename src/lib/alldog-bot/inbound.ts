@@ -125,6 +125,7 @@ import {
   isTransitionText,
   shouldAutoResume,
   withClosing,
+  dropRepeatedClosingLines,
 } from "@/lib/alldog-bot/handoff";
 import {
   ASK_ABOUT_DOG,
@@ -830,6 +831,8 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   if (ref.serious) text = dropCheerfulOpeners(text);
   // Item 43 (0250, 16/11): after the closing, no second "נציגה תחזור אלייך בטלפון" line.
   text = dropRepeatedCallbackLine(text, closed);
+  // Or's test, 5.12: the full closing line ("רשמתי הכל 🙏 אני דואג שנציגת AllDog תחזור…") went out twice.
+  if (closed) text = dropRepeatedClosingLines(text);
   // Never "מחוץ לאזור" / "לא ברשימה" — Or's optimistic line instead (item 28b).
   text = fixOutOfAreaLines(text, style.gender, priorBotTexts);
   // Item 40.5: always "נציגת AllDog" calls back — never a promise that a trainer will.

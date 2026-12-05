@@ -91,6 +91,16 @@ export function isClosingText(text: string): boolean {
   return CLOSING_MARKERS.some((m) => text.includes(m)) || FOREIGN_CLOSING_MARKERS.some((m) => lower.includes(m.toLowerCase()));
 }
 
+/** After the closing was sent: the model's own copy of a closing line is dropped (Or's test, 5.12). Pure — tested. */
+export function dropRepeatedClosingLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !l.trim() || !isClosingText(l))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** The transition line was already sent (Hebrew or the customer's language — item 42). */
 export function isTransitionText(text: string): boolean {
   const lower = text.toLowerCase();

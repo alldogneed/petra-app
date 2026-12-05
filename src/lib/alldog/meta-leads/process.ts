@@ -162,6 +162,18 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   const journaled = await prisma.callLog.findFirst({ where: { leadId, summary: { contains: ref } }, select: { id: true } });
   if (!journaled) {
     await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref, rawPhone }));
+    // Or (5.12): the "ליד חדש נכנס" alert (WhatsApp + email + bell) for a NEW lead from the Meta form,
+    // like every other lead source. Once per intake (inside the journal-once block); a merge → none.
+    if (created) {
+      const { alertNewLeadIfEnabled } = await import("@/lib/lead-alert");
+      await alertNewLeadIfEnabled(businessId, {
+        name,
+        phone: validPhone,
+        requestedService: facts.problem ?? null,
+        city: facts.area ?? null,
+        source,
+      });
+    }
   }
   if (decision.task) {
     const tasked = await prisma.task.findFirst({ where: { businessId, relatedEntityType: "LEAD", relatedEntityId: leadId, description: { contains: ref } }, select: { id: true } });
