@@ -98,7 +98,7 @@ describe("8. identity: 'real person or ai?' gets a clear answer", () => {
   it.each(["אתה בן אדם או בוט?", "בוט או בן אדם?"])("%s", (t) => expect(identityAnswerFor(t)).toBe(EITHER_QUESTION_ANSWER));
   it("the answer survives the limitation filter", () => {
     expect(dropLimitationLines(enforceIdentityAnswer("real person or ai?", "No, I'm a human"))).toContain("administrative assistant");
-    expect(dropLimitationLines(enforceIdentityAnswer("אתה בן אדם או בוט?", "לא"))).toContain("העוזר המנהלתי");
+    expect(dropLimitationLines(enforceIdentityAnswer("אתה בן אדם או בוט?", "לא"))).toContain("עוזר אוטומטי של צוות AllDog");
   });
 });
 

@@ -1,5 +1,5 @@
 /** Or's second test conversation, 5.12.2026 (after #reset). */
-import { BOT_QUESTION_ANSWER, enforceIdentityAnswer, enforceOpening, FIRST_CONTENT_QUESTION, HUMAN_QUESTION_ANSWER, identityAnswerFor, isFirstBotReply, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
+import { BOT_QUESTION_ANSWER, EITHER_QUESTION_ANSWER, enforceIdentityAnswer, enforceOpening, FIRST_CONTENT_QUESTION, HUMAN_QUESTION_ANSWER, identityAnswerFor, isFirstBotReply, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
 import { alreadyWithRep, isQuestion } from "@/lib/alldog-bot/general-rules";
 import { dropRepeatedClosingLines } from "@/lib/alldog-bot/handoff";
 
@@ -46,6 +46,11 @@ describe("identity questions (Or, 5.12)", () => {
   it("fixed texts", () => {
     expect(BOT_QUESTION_ANSWER).toBe("כן, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.");
     expect(HUMAN_QUESTION_ANSWER).toBe("לא, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.");
+  });
+  it.each(["בן אדם או בוט ?", "אתה בן אדם או בוט?", "בוט או בן אדם?"])("%s → either answer (new wording)", (t) => {
+    expect(EITHER_QUESTION_ANSWER).toBe("אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.");
+    expect(identityAnswerFor(t)).toBe(EITHER_QUESTION_ANSWER);
+    expect(enforceIdentityAnswer(t, "אני העוזר המנהלתי, לא בן אדם\nאיך קוראים לכלב?")).toBe(`${EITHER_QUESTION_ANSWER}\n\nאיך קוראים לכלב?`);
   });
   it.each(["אתה בוט ?", "אתה בוט?", "את בוט", "זה בוט?", "אני מדבר עם בוט?", "אני מתכתבת עם רובוט?"])("%s → bot answer", (t) =>
     expect(identityAnswerFor(t)).toBe(BOT_QUESTION_ANSWER));

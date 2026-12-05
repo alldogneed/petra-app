@@ -200,7 +200,7 @@ export function buildBotContext(c: BotContextInput): string {
 export const HUMAN_QUESTION_ANSWER = "לא, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.";
 export const BOT_QUESTION_ANSWER = "כן, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.";
 /** Item 43: "בן אדם או בוט?" — a bare "לא" / "No" would be ambiguous. */
-export const EITHER_QUESTION_ANSWER = "אני העוזר המנהלתי של צוות המשרד של AllDog, לא בן אדם 🙂";
+export const EITHER_QUESTION_ANSWER = "אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.";
 export const EN_IDENTITY_ANSWER = "I'm the AllDog office team's administrative assistant, not a person 🙂";
 
 /**
