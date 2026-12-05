@@ -91,7 +91,7 @@ describe("dailyTokenCheck", () => {
         : { ok: true, status: 200, json: async () => ({ data: { is_valid: true, expires_at: 0 } }) },
     ) as any;
     await dailyTokenCheck(cfg, now, f);
-    expect((await metaCronConfig()).token?.templates).toEqual({ meta_lead_first_contact: "APPROVED", meta_lead_first_contact_basic: "APPROVED", meta_lead_reminder: "MISSING" });
+    expect((await metaCronConfig()).token?.templates).toEqual({ meta_lead_first_contact: "APPROVED", meta_lead_first_contact_basic: "APPROVED", meta_lead_reminder: "MISSING", sales_call_reminder: "MISSING" });
   });
 });
 
