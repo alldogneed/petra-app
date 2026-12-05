@@ -47,7 +47,7 @@ const mockPrisma: Row = {
   task: table(() => store.tasks),
   leadIntake: table(() => store.intakes),
   customer: table(empty),
-  leadStage: { ...table(empty), findFirst: jest.fn(async () => ({ id: "stage-new", name: "חדש" })), findMany: jest.fn(async () => [{ id: "stage-new", name: "חדש", sortOrder: 0 }]) },
+  leadStage: { ...table(empty), findFirst: jest.fn(async () => ({ id: "stage-new", name: "חדש" })), findMany: jest.fn(async () => [{ id: "stage-new", name: "חדש", sortOrder: 0 }]), count: jest.fn(async () => 1), createMany: jest.fn(async () => ({ count: 0 })) },
   business: { ...table(empty), findUnique: jest.fn(async () => ({ tier: "pro", phone: null, name: "AllDog", featureOverrides: null })) },
   waBotConversation: table(empty),
   waBotMessage: table(empty),
@@ -60,6 +60,8 @@ jest.mock("@/lib/google-contacts", () => ({ syncLeadToGoogleContacts: jest.fn(as
 jest.mock("@/lib/alldog/failure-alerts", () => ({ alertAllDogFailure: jest.fn(async () => true) }));
 jest.mock("@/lib/alldog/config", () => ({ allDogBusinessId: () => "biz", voiceAgentSettings: () => ({ salesRepUserId: null }) }));
 jest.mock("@/lib/alldog-bot/wa", () => ({ sendTemplateSteps: jest.fn() }));
+const scheduleMetaFirstMessage = jest.fn(async (_i: Record<string, unknown>) => ({ status: "scheduled" }));
+jest.mock("@/lib/alldog/meta-leads/first-message", () => ({ scheduleMetaFirstMessage: (i: Record<string, unknown>) => scheduleMetaFirstMessage(i) }));
 jest.mock("@/lib/reminder-service", () => ({ ...jest.requireActual("@/lib/reminder-service"), scheduleLeadFollowup: jest.fn(async () => undefined) }));
 
 import { processMetaIntakes } from "@/lib/alldog/meta-leads/process";
@@ -93,6 +95,7 @@ beforeEach(() => {
   store.callLogs = [];
   store.tasks = [];
   store.intakes = [];
+  scheduleMetaFirstMessage.mockClear();
   process.env = { ...ENV, ALLDOG_META_LEADS_ENABLED: "true" };
   delete process.env.ALLDOG_META_LEADS_WA_ENABLED;
 });
@@ -132,5 +135,64 @@ describe("Meta intake → real createLead", () => {
     expect(store.intakes[0].status).toBe("created");
     expect(store.leads[0].name).toBe(fullName);
     expect(store.leads[0].source).toBe("מטה · טופס");
+  });
+
+  it.each([["+447911123456"], ["+1 415 555 0100"], ["12345"]])("phone %s (not Israeli / broken) → lead without phone, journal + task with the number, no message", async (phone) => {
+    store.intakes.push(intake({ fullName: "דנה כהן", phone }));
+    const r = await processMetaIntakes({ now: new Date() });
+    expect(r).toMatchObject({ created: 1, failed: 0 });
+    expect(store.leads[0].phone ?? null).toBeNull();
+    const journal = store.callLogs.map((c) => c.summary).join("\n");
+    expect(journal).toContain(`טלפון כפי שהוקלד בטופס: ${phone}`);
+    expect(journal).toContain("טלפון לא תקין או לא ישראלי");
+    expect(store.tasks).toHaveLength(1);
+    expect(store.tasks[0].title).toBe("ליד ממטה — טלפון לא תקין או לא ישראלי, לחזור ידנית");
+    expect(store.tasks[0].description).toContain(phone);
+    expect(scheduleMetaFirstMessage).not.toHaveBeenCalled();
+  });
+
+  it("two leads without a valid phone never merge into each other", async () => {
+    store.intakes.push(intake({ fullName: "דנה כהן", phone: "+447911123456" }));
+    store.intakes.push(intake({ fullName: "יוסי לוי", phone: "+447911999999" }));
+    const r = await processMetaIntakes({ now: new Date() });
+    expect(r).toMatchObject({ created: 2, merged: 0, failed: 0 });
+    expect(store.leads.map((l) => l.name)).toEqual(["דנה כהן", "יוסי לוי"]);
+    expect(new Set(store.intakes.map((i) => i.leadId)).size).toBe(2);
+  });
+
+  it("Israeli landline → normal lead with the phone, no WhatsApp, task to call", async () => {
+    store.intakes.push(intake({ fullName: "דנה כהן", phone: "03-1234567" }));
+    await processMetaIntakes({ now: new Date() });
+    expect(store.leads[0].phone).toBe("031234567");
+    expect(store.tasks).toHaveLength(1);
+    expect(store.tasks[0].title).toBe("ליד ממטה — לחזור טלפונית (אין וואטסאפ (לא נייד ישראלי))");
+    expect(scheduleMetaFirstMessage).not.toHaveBeenCalled();
+  });
+
+  it("name that is only brackets / tags → \"ליד ממטה\", no failure", async () => {
+    store.intakes.push(intake({ fullName: "[]", phone: "0541234567" }));
+    store.intakes.push(intake({ fullName: "<b></b>", phone: "0549999999" }));
+    const r = await processMetaIntakes({ now: new Date() });
+    expect(r).toMatchObject({ created: 2, failed: 0 });
+    expect(store.leads.map((l) => l.name)).toEqual(["ליד ממטה", "ליד ממטה"]);
+  });
+
+  it.each([
+    ['ד"ר יעל כהן', "יעל"],
+    ["הרב משה", "משה"],
+    ['עו"ד דנה לוי', "דנה"],
+    ["🐶 דנה", "דנה"],
+    ["[דנה]", "דנה"],
+    ["דנה123", null],
+    ["דנה", "דנה"],
+    ["Dana Smith", "Dana"],
+    ["", null],
+  ])("{{1}} for %s → %s (WhatsApp on)", async (fullName, first) => {
+    process.env.ALLDOG_META_LEADS_WA_ENABLED = "true";
+    store.intakes.push(intake({ fullName, phone: "0541234567" }));
+    await processMetaIntakes({ now: new Date() });
+    expect(store.intakes[0].status).toBe("created");
+    expect(scheduleMetaFirstMessage).toHaveBeenCalledTimes(1);
+    expect(scheduleMetaFirstMessage.mock.calls[0][0].firstName).toBe(first);
   });
 });

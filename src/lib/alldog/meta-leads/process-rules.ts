@@ -21,8 +21,15 @@
  * - {{2}}: only 4 answers read naturally; the rest (and "אחר" / missing / unknown) → basic template.
  *   The bot always gets the form's answers as context.
  * - Failed processing is retried up to 3 times, then Or is alerted and Racheli gets a task.
+ * Or (5.12.2026):
+ * - A phone that is not a valid Israeli number → lead WITHOUT a phone (never matched / merged by
+ *   phone), the number as typed in the journal + task, no message.
+ * - Name: sanitized before the length check (nothing usable → "ליד ממטה").
+ * - {{1}}: first real word of the name (titles / emoji / brackets dropped); under 2 / over 15
+ *   letters or any digit → basic template. In doubt: no name rather than a wrong one.
  */
 import { readEnv } from "@/lib/read-env";
+import { sanitizeName } from "@/lib/validation";
 import { renderTemplateBody, type TemplateStep } from "@/lib/alldog/missed-call-rules";
 import { isLateCapture, LATE_CAPTURE_MS, readable } from "@/lib/alldog/meta-leads/fields";
 import type { LeadAttribution } from "@/lib/lead-attribution";
@@ -108,6 +115,7 @@ export function nextTemplateAfter(name: string): TemplateStep | null {
 export type MetaNoWaReason =
   | "wa_disabled"
   | "test_not_listed"
+  | "bad_phone"
   | "no_mobile"
   | "no_consent"
   | "late"
@@ -116,6 +124,7 @@ export type MetaNoWaReason =
 export const META_NO_WA_LABELS: Record<MetaNoWaReason, string> = {
   wa_disabled: "שליחת וואטסאפ ללידים ממטה כבויה",
   test_not_listed: "ליד בדיקה בלי טלפון מרשימת הבדיקה",
+  bad_phone: "טלפון לא תקין או לא ישראלי",
   no_mobile: "אין וואטסאפ (לא נייד ישראלי)",
   no_consent: "לא סומנה הסכמה בטופס",
   late: META_LATE_LABEL,
@@ -126,6 +135,8 @@ export interface MetaDecisionInput {
   isTest: boolean;
   testPhone: boolean;
   mobile: string | null;
+  /** A phone was typed but it is not a valid Israeli number → the lead is created without it. */
+  badPhone?: boolean;
   consentGiven: boolean | null;
   sourceCreatedAt: Date | null;
   processedAt: Date;
@@ -157,6 +168,7 @@ export function decideMetaLead(i: MetaDecisionInput, lateMs: number = LATE_CAPTU
 
   let noWaReason: MetaNoWaReason | null = null;
   if (test && !i.testPhone) noWaReason = "test_not_listed";
+  else if (i.badPhone) noWaReason = "bad_phone";
   else if (!i.mobile) noWaReason = "no_mobile";
   else if (i.consentGiven !== true) noWaReason = "no_consent";
   else if (late) noWaReason = "late";
@@ -167,7 +179,12 @@ export function decideMetaLead(i: MetaDecisionInput, lateMs: number = LATE_CAPTU
   if (!test && action === "create" && noWaReason) {
     const why = META_NO_WA_LABELS[noWaReason];
     task = {
-      title: noWaReason === "late" ? `ליד ממטה · ${META_LATE_LABEL} — לחזור טלפונית` : `ליד ממטה — לחזור טלפונית (${why})`,
+      title:
+        noWaReason === "late"
+          ? `ליד ממטה · ${META_LATE_LABEL} — לחזור טלפונית`
+          : noWaReason === "bad_phone"
+            ? "ליד ממטה — טלפון לא תקין או לא ישראלי, לחזור ידנית"
+            : `ליד ממטה — לחזור טלפונית (${why})`,
       priority: noWaReason === "late" || noWaReason === "wa_disabled" ? "URGENT" : "HIGH",
     };
   } else if (!test && action === "merge" && noWaReason && MERGE_TASK_REASONS.includes(noWaReason) && !i.repHandling) {
@@ -194,8 +211,41 @@ export function metaAttribution(isOrganic: boolean | null | undefined, campaignI
 }
 
 export function metaLeadName(fullName: string | null, test: boolean): string {
-  const base = fullName?.trim() && fullName.trim().length >= 2 ? fullName.trim().slice(0, 90) : META_PLACEHOLDER_NAME;
+  // Same cleaning as createLead (it would reject a name that is only brackets / tags).
+  const clean = sanitizeName(fullName ?? "").replace(/\s+/g, " ").trim();
+  const base = clean.length >= 2 ? clean.slice(0, 90) : META_PLACEHOLDER_NAME;
   return test ? `${META_TEST_NAME_PREFIX} ${base}` : base;
+}
+
+/** Titles that are not a first name ("ד\"ר יעל" → "יעל"). Compared after ״/׳ → "/'. */
+const NAME_TITLES = new Set([
+  'ד"ר', "דר", "דר'", "דוקטור", "פרופ'", "פרופ", "פרופסור", 'עו"ד', "עוה\"ד", 'רו"ח', "הרב", "רב", "הרבנית", "ר'",
+  "מר", "גב'", "גב", "גברת", "dr", "dr.", "mr", "mr.", "mrs", "mrs.", "ms", "ms.", "prof", "prof.",
+]);
+const NAME_PLACEHOLDER_WORDS = /^(ליד|לקוח|לקוחה|ללא|אין)$/;
+
+/**
+ * {{1}} of the full template — the first real word of the name, or null (→ basic template).
+ * Or (5.12): titles, emoji and brackets are dropped; under 2 / over 15 characters or any digit → null.
+ */
+export function metaFirstName(fullName: string | null | undefined): string | null {
+  const words = (fullName ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/[״]/g, '"')
+    .replace(/[׳]/g, "'")
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const raw of words) {
+    if (NAME_TITLES.has(raw.toLowerCase())) continue;
+    // Keep letters, combining marks and inner ' " - only; edges are trimmed to letters.
+    const word = raw.replace(/[^\p{L}\p{M}\d'"-]/gu, "").replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+    if (/\d/.test(raw)) return null; // digits anywhere in the first word: in doubt, no name
+    if (!word) continue; // emoji / punctuation only
+    if (NAME_TITLES.has(word.toLowerCase())) continue;
+    if (word.length < 2 || word.length > 15 || NAME_PLACEHOLDER_WORDS.test(word)) return null;
+    return word;
+  }
+  return null;
 }
 
 export interface MetaFormFacts {
@@ -210,7 +260,7 @@ export function metaIntakeRef(externalId: string): string {
 }
 
 /** The journal line on the lead (new or merged). */
-export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolean; noWaReason: MetaNoWaReason | null; test: boolean; ref?: string }): string {
+export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolean; noWaReason: MetaNoWaReason | null; test: boolean; ref?: string; rawPhone?: string | null }): string {
   const d = opts.at.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const facts = [
     f.area ? `אזור: ${f.area}` : null,
@@ -222,6 +272,7 @@ export function metaJournalText(f: MetaFormFacts, opts: { at: Date; late: boolea
     facts.length ? facts.join(" · ") : null,
     f.area === "אזור אחר" ? "לבדיקת אזור" : null,
     opts.late ? META_LATE_LABEL : null,
+    opts.noWaReason === "bad_phone" && opts.rawPhone ? `טלפון כפי שהוקלד בטופס: ${opts.rawPhone}` : null,
     opts.noWaReason && opts.noWaReason !== "late" ? `לא נשלח וואטסאפ אוטומטי: ${META_NO_WA_LABELS[opts.noWaReason]}` : null,
     opts.ref ?? null,
   ].filter(Boolean).join("\n");

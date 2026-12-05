@@ -13,7 +13,7 @@ import prisma from "@/lib/prisma";
 import { allDogBusinessId, voiceAgentSettings } from "@/lib/alldog/config";
 import { addLeadCallLog, createLeadTask, resolveLeadForContact, upsertLeadFromContact } from "@/lib/alldog/leads";
 import { israeliMobile, toWaId } from "@/lib/alldog/missed-call-rules";
-import { firstNameOf } from "@/lib/alldog/form-lead-rules";
+import { validateIsraeliPhone } from "@/lib/validation";
 import { META_LEAD_PROVIDER, LEAD_INTAKE_STATUS, isMetaLeadsEnabled } from "@/lib/alldog/meta-leads/rules";
 import type { ParsedMetaAnswers } from "@/lib/alldog/meta-leads/fields";
 import {
@@ -28,6 +28,7 @@ import {
   metaAttribution,
   metaJournalText,
   metaIntakeRef,
+  metaFirstName,
   metaLeadName,
   metaSkipJournal,
 } from "@/lib/alldog/meta-leads/process-rules";
@@ -83,7 +84,11 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   if (!parsed) throw new Error("no_answers");
   const rawPhone = parsed.phone?.trim() || null;
   const mobile = israeliMobile(rawPhone);
-  const lookupPhone = mobile ?? rawPhone;
+  // Or (5.12): a phone createLead would reject (foreign / broken) → the lead is created WITHOUT a
+  // phone, so it is never matched or merged by phone; the number as typed goes to the journal + task.
+  const validPhone = mobile ?? (rawPhone && !validateIsraeliPhone(rawPhone) ? rawPhone : null);
+  const badPhone = !!rawPhone && !validPhone;
+  const lookupPhone = validPhone;
   const businessId = row.businessId;
 
   // A retry after an earlier attempt already made / found the lead: reuse it, never a second one.
@@ -105,6 +110,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
     isTest: row.isTest,
     testPhone: row.testPhone,
     mobile,
+    badPhone,
     consentGiven: row.consentGiven,
     sourceCreatedAt: row.sourceCreatedAt,
     processedAt: now,
@@ -133,7 +139,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
       attribution,
     }));
   } else {
-    // No phone at all (should not happen — the form requires it): a lead anyway, never matched by phone.
+    // No usable phone (foreign / broken, or none): a lead anyway, never matched by phone.
     const { createLead } = await import("@/services/clients");
     const { getFirstLeadStageId } = await import("@/lib/lead-stages");
     const { lead } = await createLead(businessId, prisma, { name, phone: null, source, stage: await getFirstLeadStageId(businessId), attribution });
@@ -155,7 +161,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   const ref = metaIntakeRef(row.externalId);
   const journaled = await prisma.callLog.findFirst({ where: { leadId, summary: { contains: ref } }, select: { id: true } });
   if (!journaled) {
-    await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref }));
+    await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref, rawPhone }));
   }
   if (decision.task) {
     const tasked = await prisma.task.findFirst({ where: { businessId, relatedEntityType: "LEAD", relatedEntityId: leadId, description: { contains: ref } }, select: { id: true } });
@@ -177,7 +183,7 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
       intakeId: row.id,
       waId: toWaId(mobile),
       mobile,
-      firstName: firstNameOf(parsed.fullName),
+      firstName: metaFirstName(parsed.fullName),
       problem: parsed.problem,
       test: decision.test,
       processedAt: now,
