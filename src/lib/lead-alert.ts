@@ -37,7 +37,16 @@ export interface LeadAlertInput {
    * voice agent: the sales rep gets the one with the call summary). Email and WhatsApp unchanged.
    */
   skipBellUserIds?: string[];
+  /**
+   * "returning" (Or, 5.12): an existing lead filled the Meta form again. Same channels; the WhatsApp
+   * template gets "(חוזר)" before the name (no new template), bell / email get their own title + the stage.
+   */
+  kind?: "new" | "returning";
+  /** The lead's current stage name — shown for a returning lead. */
+  stageName?: string | null;
 }
+
+export const RETURNING_LEAD_TITLE = "ליד קיים השאיר פרטים שוב בטופס מטה";
 
 function escapeHtml(str: string): string {
   return str
@@ -53,9 +62,13 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
   const serviceParam = lead.requestedService || "לא צוין";
   const cityParam = lead.city || "לא צוין";
   const sourceParam = SOURCE_LABELS[lead.source ?? ""] ?? lead.source ?? "לא צוין";
-  const bodyParams = [lead.name, phoneParam, serviceParam, cityParam, sourceParam];
+  const returning = input.kind === "returning";
+  const stageLine = returning ? ` · שלב: ${input.stageName || "לא ידוע"}` : "";
+  const waName = returning ? `(חוזר) ${lead.name}` : lead.name;
+  const bodyParams = [waName, phoneParam, serviceParam, cityParam, sourceParam];
+  const title = returning ? RETURNING_LEAD_TITLE : "ליד חדש נכנס";
 
-  const freeText = `ליד חדש נכנס לפטרה!\n\nשם: ${lead.name}\nטלפון: ${phoneParam}\nשירות: ${serviceParam}\nאזור: ${cityParam}\nמקור: ${sourceParam}\n\nכנס לניהול הלידים בפטרה לפרטים.`;
+  const freeText = `${returning ? `${RETURNING_LEAD_TITLE}!` : "ליד חדש נכנס לפטרה!"}\n\nשם: ${lead.name}\nטלפון: ${phoneParam}\nשירות: ${serviceParam}\nאזור: ${cityParam}\nמקור: ${sourceParam}${returning ? `\nשלב: ${input.stageName || "לא ידוע"}` : ""}\n\nכנס לניהול הלידים בפטרה לפרטים.`;
 
   // ── Channel 1: WhatsApp (template chain, then free-form) ──────────────────
   const extraPhones = Array.isArray(featureOverrides?.lead_notification_phones)
@@ -94,8 +107,8 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
       await prisma.notification.createMany({
         data: owners.filter((o) => !input.skipBellUserIds?.includes(o.userId)).map((o) => ({
           userId: o.userId,
-          title: "ליד חדש נכנס",
-          message: `${lead.name} · ${phoneParam} · ${serviceParam}`,
+          title,
+          message: `${lead.name} · ${phoneParam} · ${serviceParam}${stageLine}`,
           actionUrl: "/leads",
         })),
       });
@@ -112,7 +125,7 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
         const html = `
           <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; background: #f8fafc; border-radius: 12px;">
             <div style="background: #1e293b; padding: 20px 24px; border-radius: 8px 8px 0 0; text-align: center;">
-              <h2 style="color: #fb923c; margin: 0; font-size: 20px;">🐾 ליד חדש נכנס לפטרה</h2>
+              <h2 style="color: #fb923c; margin: 0; font-size: 20px;">🐾 ${returning ? RETURNING_LEAD_TITLE : "ליד חדש נכנס לפטרה"}</h2>
             </div>
             <div style="background: #ffffff; padding: 24px; border-radius: 0 0 8px 8px; border: 1px solid #e2e8f0;">
               <table style="width: 100%; border-collapse: collapse;">
@@ -120,7 +133,8 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
                 <tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">טלפון</td><td style="padding: 8px 4px; color: #1e293b;">${safe.phone}</td></tr>
                 <tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">שירות מבוקש</td><td style="padding: 8px 4px; color: #1e293b;">${safe.service}</td></tr>
                 <tr style="border-bottom: 1px solid #f1f5f9;"><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">אזור</td><td style="padding: 8px 4px; color: #1e293b;">${safe.city}</td></tr>
-                <tr><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">מקור</td><td style="padding: 8px 4px; color: #1e293b;">${safe.source}</td></tr>
+                <tr><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">מקור</td><td style="padding: 8px 4px; color: #1e293b;">${safe.source}</td></tr>${returning ? `
+                <tr><td style="padding: 8px 4px; color: #64748b; font-size: 13px;">שלב</td><td style="padding: 8px 4px; color: #1e293b;">${escapeHtml(input.stageName || "לא ידוע")}</td></tr>` : ""}
               </table>
               <div style="margin-top: 20px; text-align: center;">
                 <a href="https://petra-app.com/leads" style="display: inline-block; background: #f97316; color: #ffffff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 600;">לניהול הלידים</a>
@@ -133,7 +147,7 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
           body: JSON.stringify({
             from: process.env.EMAIL_FROM || "Petra <noreply@petra-app.com>",
             to: emails,
-            subject: `ליד חדש: ${lead.name}`,
+            subject: returning ? `${RETURNING_LEAD_TITLE}: ${lead.name}` : `ליד חדש: ${lead.name}`,
             html,
           }),
         });
@@ -156,7 +170,7 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
 export async function alertNewLeadIfEnabled(
   businessId: string,
   lead: LeadAlertInput["lead"],
-  opts: { skipBellUserIds?: string[] } = {},
+  opts: { skipBellUserIds?: string[]; kind?: "new" | "returning"; stageName?: string | null } = {},
 ): Promise<void> {
   try {
     const { hasFeatureWithOverrides } = await import("@/lib/feature-flags");
@@ -167,7 +181,7 @@ export async function alertNewLeadIfEnabled(
     if (!business) return;
     const overrides = (business.featureOverrides as Record<string, unknown> | null) ?? null;
     if (!hasFeatureWithOverrides(business.tier ?? "free", "lead_notifications", overrides as Record<string, boolean> | null)) return;
-    await sendLeadAlert({ businessId, businessPhone: business.phone ?? null, featureOverrides: overrides, lead, skipBellUserIds: opts.skipBellUserIds });
+    await sendLeadAlert({ businessId, businessPhone: business.phone ?? null, featureOverrides: overrides, lead, skipBellUserIds: opts.skipBellUserIds, kind: opts.kind, stageName: opts.stageName });
   } catch (err) {
     console.error("[lead-alert] alertNewLeadIfEnabled failed:", err);
   }

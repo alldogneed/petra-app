@@ -1,5 +1,5 @@
 /** Or's second test conversation, 5.12.2026 (after #reset). */
-import { enforceOpening, FIRST_CONTENT_QUESTION, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
+import { BOT_QUESTION_ANSWER, enforceIdentityAnswer, enforceOpening, FIRST_CONTENT_QUESTION, HUMAN_QUESTION_ANSWER, identityAnswerFor, isFirstBotReply, OPENING_GREETING, OPENING_LINE } from "@/lib/alldog-bot/prompt";
 import { alreadyWithRep, isQuestion } from "@/lib/alldog-bot/general-rules";
 import { dropRepeatedClosingLines } from "@/lib/alldog-bot/handoff";
 
@@ -40,4 +40,31 @@ describe("closing never twice", () => {
       "זה מצב רציני ואני מתייחס אליו בהתאם. צריך להפריד בין מקס לתינוק\nרשמתי הכל 🙏 אני דואג שנציגת AllDog תחזור בטלפון ביום ראשון בבוקר. אם יש עוד משהו בינתיים, אפשר לכתוב לי פה";
     expect(dropRepeatedClosingLines(t)).toBe("זה מצב רציני ואני מתייחס אליו בהתאם. צריך להפריד בין מקס לתינוק");
   });
+});
+
+describe("identity questions (Or, 5.12)", () => {
+  it("fixed texts", () => {
+    expect(BOT_QUESTION_ANSWER).toBe("כן, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.");
+    expect(HUMAN_QUESTION_ANSWER).toBe("לא, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.");
+  });
+  it.each(["אתה בוט ?", "אתה בוט?", "את בוט", "זה בוט?", "אני מדבר עם בוט?", "אני מתכתבת עם רובוט?"])("%s → bot answer", (t) =>
+    expect(identityAnswerFor(t)).toBe(BOT_QUESTION_ANSWER));
+  it.each(["אני מדבר עם בן אדם ?", "אני מדבר עם בן אדם?", "אתה בן אדם?", "מדברת עם מישהו אמיתי?", "אני מדבר עם נציג?"])("%s → human answer", (t) =>
+    expect(identityAnswerFor(t)).toBe(HUMAN_QUESTION_ANSWER));
+  it.each(["אני מדבר עם בעלי", "הכלב בוטה", "אני מדבר עם הכלב כל היום", "באיזה AI אתה משתמש?"])("%s → no fixed answer", (t) =>
+    expect(identityAnswerFor(t)).toBeNull());
+  it("the model's own wording is replaced, the next question is kept", () => {
+    const out = enforceIdentityAnswer("אני מדבר עם בן אדם ?", "אני העוזר המנהלתי של המשרד\nאיך קוראים לכלב?");
+    expect(out).toBe(`${HUMAN_QUESTION_ANSWER}\n\nאיך קוראים לכלב?`);
+  });
+});
+
+describe("isFirstBotReply", () => {
+  it("brand-new chat the customer opened → true", () => expect(isFirstBotReply(["user"], false)).toBe(true));
+  it("Meta lead (template sent, customer answers) → false, so \"איך קוראים לך…\" is never added", () => {
+    expect(isFirstBotReply(["assistant", "user"], true)).toBe(false);
+    expect(isFirstBotReply(["user"], true)).toBe(false);
+    expect(enforceOpening(isFirstBotReply(["assistant", "user"], true), "היי יש לי כלב שמושך", OPENING_GREETING)).not.toContain(FIRST_CONTENT_QUESTION);
+  });
+  it("bot already replied → false", () => expect(isFirstBotReply(["user", "assistant", "user"], false)).toBe(false));
 });

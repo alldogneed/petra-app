@@ -19,7 +19,7 @@ jest.mock("@/lib/whatsapp", () => ({
   sendWhatsAppMessage: jest.fn(async () => ({ success: true })),
 }));
 
-import { alertNewLeadIfEnabled } from "@/lib/lead-alert";
+import { alertNewLeadIfEnabled, RETURNING_LEAD_TITLE } from "@/lib/lead-alert";
 
 const lead = { name: "דנה", phone: "0541234567", requestedService: null, city: "כפר סבא", source: "וואטסאפ · בוט" };
 
@@ -63,5 +63,15 @@ describe("alertNewLeadIfEnabled", () => {
   it("never throws", async () => {
     findUnique.mockRejectedValue(new Error("db down"));
     await expect(alertNewLeadIfEnabled("b1", lead)).resolves.toBeUndefined();
+  });
+
+  it("returning lead: WhatsApp name gets \"(חוזר)\", bell has the returning title + stage", async () => {
+    findUnique.mockResolvedValue({ tier: "pro", phone: "0501112222", featureOverrides: null });
+    await alertNewLeadIfEnabled("b1", lead, { kind: "returning", stageName: "נוצר קשר" });
+    const call = (sendWhatsAppTemplate.mock.calls[0] as unknown[])[0] as { bodyParams: string[] };
+    expect(call.bodyParams[0]).toBe("(חוזר) דנה");
+    const bell = createMany.mock.calls[0][0].data[0];
+    expect(bell.title).toBe(RETURNING_LEAD_TITLE);
+    expect(bell.message).toContain("נוצר קשר");
   });
 });

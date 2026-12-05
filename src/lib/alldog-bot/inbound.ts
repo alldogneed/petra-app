@@ -101,7 +101,7 @@ import {
   pricesAlreadySent,
   PRICE_QUESTION_NOTE,
 } from "@/lib/alldog-bot/logic";
-import { buildBotContext, enforceIdentityAnswer, enforceOpening, HUMAN_BITE_NOTE, isBareGreeting, isGenericFirstMessage, mentionsHumanBite } from "@/lib/alldog-bot/prompt";
+import { buildBotContext, enforceIdentityAnswer, enforceOpening, HUMAN_BITE_NOTE, isBareGreeting, isFirstBotReply, isGenericFirstMessage, mentionsHumanBite } from "@/lib/alldog-bot/prompt";
 import { HANDOFF_MODE_TOOLS, runBotTurn } from "@/lib/alldog-bot/agent";
 import { closingWhenNow, createDbExecutor, dropDeletedLeadLink, flagMediaForHuman, updateConversationLog, type BotConversationRef } from "@/lib/alldog-bot/actions";
 import { MINOR_FACT, withFact } from "@/lib/alldog-bot/journal";
@@ -582,6 +582,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   /** What the customer said (texts + voice transcripts), oldest first. */
   const userWords = rows.filter((r) => r.role === "user").map(customerWords).filter((t): t is string => !!t);
   const lastAssistant = rows.map((r) => r.role).lastIndexOf("assistant");
+  const firstBotReply = isFirstBotReply(rows.map((r) => r.role), automaticOpening);
   const lastReply = Math.max(lastAssistant, rows.map((r) => r.role).lastIndexOf("human"));
   const batch = rows.slice(lastReply + 1).filter((r) => r.role === "user");
   if (!batch.length) return;
@@ -773,7 +774,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
     nowLabel: `${heDayLabel(p.ymd)} בשעה ${p.hhmm}`,
     attribution: conv.attributionSource || conv.attributionPage ? { source: conv.attributionSource, page: conv.attributionPage } : null,
     knownName,
-    isFirstReply: lastAssistant < 0 && !automaticOpening,
+    isFirstReply: firstBotReply,
     note: [
       handoffMode ? HANDOFF_MODE_NOTE : null,
       closed ? CLOSED_NOTE : null,
@@ -868,14 +869,14 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
     const firstUserText = batchWords.join("\n");
     text =
       lang === "he"
-        ? enforceOpening(lastAssistant < 0 && !automaticOpening, firstUserText, text)
-        : enforceOpeningIn(lang, lastAssistant < 0 && !automaticOpening, text);
+        ? enforceOpening(firstBotReply, firstUserText, text)
+        : enforceOpeningIn(lang, firstBotReply, text);
   }
   // Item 39 update: no "מעורב" / "נראה כמו" in a reply to a photo, and the breed-guess question gets the fixed answer.
   if (imageBlocks.length || breedGuessAsked) text = dropBreedGuesses(text);
   text = enforceBreedAnswer(batchWords.join("\n"), text);
   // Item 39.6: "היי" / "שלום" only in the very first reply.
-  text = dropMidConversationGreeting(text, lastAssistant < 0 && !automaticOpening);
+  text = dropMidConversationGreeting(text, firstBotReply);
   // Item 39.4: a file the bot could not open → the reply opens with the thank-you line.
   if (unreadable && text && lang === "he" && !text.includes("תודה ששלחת") && !imageBlocks.length) text = `${MEDIA_REPLY}\n${text}`;
   let afterHandoff = result.handedOff || handoffMode;

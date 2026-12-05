@@ -50,6 +50,7 @@ const mockPrisma = {
     findUnique: jest.fn(async ({ where }: Row) => db.leads.find((l) => l.id === where.id) ?? null),
     update: jest.fn(async ({ where, data }: Row) => Object.assign(db.leads.find((l) => l.id === where.id)!, data)),
   },
+  leadStage: { findFirst: jest.fn(async ({ where }: Row) => (where.id === "st-contacted" ? { name: "נוצר קשר" } : null)) },
   callLog: { findFirst: jest.fn(async ({ where }: Row) => db.callLogs.find((c) => matches(c, where)) ?? null) },
   task: {
     findFirst: jest.fn(async ({ where }: Row) => db.tasks.find((t) => matches(t, where)) ?? null),
@@ -112,7 +113,7 @@ jest.mock("@/lib/alldog/config", () => ({ allDogBusinessId: () => "biz", voiceAg
 const alertNewLeadIfEnabled = jest.fn(async () => undefined);
 jest.mock("@/lib/lead-alert", () => ({ alertNewLeadIfEnabled: (...a: unknown[]) => (alertNewLeadIfEnabled as any)(...a) }));
 
-import { processMetaIntakes } from "@/lib/alldog/meta-leads/process";
+import { processMetaIntakes, RETURNING_META_TASK_TITLE } from "@/lib/alldog/meta-leads/process";
 import * as firstMessage from "@/lib/alldog/meta-leads/first-message";
 
 const ENV = { ...process.env };
@@ -196,15 +197,34 @@ describe("processMetaIntakes", () => {
     expect(db.tasks[0].title).toContain("לקוח קיים");
   });
 
-  it("merged into an existing lead → no \"ליד חדש נכנס\" alert; a new lead → one", async () => {
-    db.leads.push({ id: "old-lead", createdAt: new Date("2026-11-01"), area: null, problem: null, startTimeframe: null });
+  it("merged into an existing lead → HIGH task for Racheli + a \"returning\" alert with the stage", async () => {
+    db.leads.push({ id: "old-lead", name: "דנה כהן (ישן)", stage: "st-contacted", createdAt: new Date("2026-11-01"), area: null, problem: null, startTimeframe: null });
     upsertLeadFromContact.mockImplementationOnce(async () => ({ leadId: "old-lead", created: false }) as any);
     db.intakes.push(intake());
     await processMetaIntakes();
-    expect(alertNewLeadIfEnabled).not.toHaveBeenCalled();
+    const task = db.tasks.find((t) => t.title === RETURNING_META_TASK_TITLE);
+    expect(task).toMatchObject({ priority: "HIGH", relatedEntityId: "old-lead" });
+    expect(task!.description).toContain("שלב: נוצר קשר");
+    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
+    expect((alertNewLeadIfEnabled.mock.calls[0] as unknown[])[1]).toMatchObject({ name: "דנה כהן (ישן)", phone: "0541234567" });
+    expect((alertNewLeadIfEnabled.mock.calls[0] as unknown[])[2]).toEqual({ kind: "returning", stageName: "נוצר קשר" });
+    // A new lead → the normal alert (no kind).
     db.intakes.push(intake());
     await processMetaIntakes();
-    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(1);
+    expect(alertNewLeadIfEnabled).toHaveBeenCalledTimes(2);
+    expect((alertNewLeadIfEnabled.mock.calls[1] as unknown[])[2]).toBeUndefined();
+  });
+
+  it("test lead (new or merged) → no alert at all", async () => {
+    db.intakes.push(intake({ isTest: true, testPhone: true }));
+    await processMetaIntakes();
+    db.leads.push({ id: "old-lead", stage: null, createdAt: new Date("2026-11-01"), area: null, problem: null, startTimeframe: null });
+    upsertLeadFromContact.mockImplementationOnce(async () => ({ leadId: "old-lead", created: false }) as any);
+    db.intakes.push(intake({ isTest: true, testPhone: true }));
+    await processMetaIntakes();
+    expect(db.intakes.map((i) => i.status)).toEqual(["created", "merged"]);
+    expect(alertNewLeadIfEnabled).not.toHaveBeenCalled();
+    expect(db.tasks.some((t) => t.title === RETURNING_META_TASK_TITLE)).toBe(false);
   });
 
   it("3 failed attempts → alert Or + task for Racheli", async () => {

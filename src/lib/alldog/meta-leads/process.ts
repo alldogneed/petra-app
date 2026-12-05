@@ -79,6 +79,9 @@ async function claim(row: IntakeRow): Promise<boolean> {
   return r.count === 1;
 }
 
+/** Or (5.12): an existing lead filled the Meta form again. */
+export const RETURNING_META_TASK_TITLE = "ליד קיים השאיר פרטים שוב בטופס מטה";
+
 async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merged"> {
   const { parsed, isOrganic } = answersOf(row);
   if (!parsed) throw new Error("no_answers");
@@ -162,17 +165,32 @@ async function processOne(row: IntakeRow, now: Date): Promise<"created" | "merge
   const journaled = await prisma.callLog.findFirst({ where: { leadId, summary: { contains: ref } }, select: { id: true } });
   if (!journaled) {
     await addLeadCallLog(leadId, metaJournalText(facts, { at: row.sourceCreatedAt ?? now, late: decision.late, noWaReason: decision.noWaReason, test: decision.test, ref, rawPhone }));
-    // Or (5.12): the "ליד חדש נכנס" alert (WhatsApp + email + bell) for a NEW lead from the Meta form,
-    // like every other lead source. Once per intake (inside the journal-once block); a merge → none.
-    if (created) {
+    // Or (5.12): alerts once per intake (inside the journal-once block), never for a test lead.
+    // New lead → "ליד חדש נכנס" (WhatsApp + email + bell), like every other source.
+    // Existing lead filled the form again (a warm lead back) → HIGH task for Racheli + "(חוזר)" alert with the stage.
+    if (!decision.test) {
       const { alertNewLeadIfEnabled } = await import("@/lib/lead-alert");
-      await alertNewLeadIfEnabled(businessId, {
-        name,
-        phone: validPhone,
-        requestedService: facts.problem ?? null,
-        city: facts.area ?? null,
-        source,
-      });
+      if (created) {
+        await alertNewLeadIfEnabled(businessId, { name, phone: validPhone, requestedService: facts.problem ?? null, city: facts.area ?? null, source });
+      } else {
+        const current = await prisma.lead.findFirst({ where: { id: leadId, businessId }, select: { name: true, stage: true } });
+        const stageName = current?.stage
+          ? ((await prisma.leadStage.findFirst({ where: { id: current.stage, businessId }, select: { name: true } }))?.name ?? null)
+          : null;
+        const leadName = current?.name || name;
+        if (!decision.task) {
+          await createRacheliTask(businessId, leadId, {
+            title: RETURNING_META_TASK_TITLE,
+            description: [[leadName, rawPhone, facts.area, facts.problem, stageName ? `שלב: ${stageName}` : null].filter(Boolean).join(" · "), ref].join("\n"),
+            priority: "HIGH",
+          });
+        }
+        await alertNewLeadIfEnabled(
+          businessId,
+          { name: leadName, phone: validPhone, requestedService: facts.problem ?? null, city: facts.area ?? null, source },
+          { kind: "returning", stageName },
+        );
+      }
     }
   }
   if (decision.task) {

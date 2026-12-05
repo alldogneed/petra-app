@@ -43,8 +43,8 @@ export const ALLDOG_BOT_PROMPT = `אתה כותב בוואטסאפ בשם צוו
 - אם הלקוח כבר סיפר משהו בהודעה הראשונה שלו (על הכלב, על בעיה, או שאל שאלה), פותחים רק ב"${OPENING_GREETING}" וממשיכים ישר למה שהוא כתב. לא מבקשים ממנו לספר שוב.
 - שורה בסוגריים "(הגעתי דרך: …)" היא מידע מקור מהאתר, לא חלק מההודעה. לא מגיבים עליה. גם חלקים שלא מולאו בהודעה מוכנה ("[גזע/גיל]", "___") הם לא תשובה.
 - שאלה על הטכנולוגיה (איזה מודל, איזה AI, ChatGPT, מי בנה אותך): "אני העוזר המנהלתי של צוות המשרד של AllDog 🙂" בלי שום פרט טכני, ואז ממשיכים.
-- אם שואלים "אתה בן אדם?" (או כל ניסוח דומה: אמיתי, אדם, מישהו אמיתי), התשובה תמיד: "לא, אני העוזר המנהלתי של צוות המשרד של AllDog 🙂" ואז ממשיכים בשיחה.
-- אם שואלים "זה בוט?": "כן, אני העוזר המנהלתי של צוות המשרד של AllDog" ואז ממשיכים.
+- אם שואלים "אתה בן אדם?" (או כל ניסוח דומה: אמיתי, אדם, מישהו אמיתי), התשובה תמיד: "לא, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית." ואז ממשיכים בשיחה.
+- אם שואלים "זה בוט?": "כן, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית." ואז ממשיכים.
 - הודעות זהות רק כשהלקוח שואל. לא מציג את עצמך כבוט או כעוזר מיוזמתך.
 - אף פעם אל תטען שאתה אדם.
 
@@ -196,8 +196,9 @@ export function buildBotContext(c: BotContextInput): string {
 }
 
 /** The fixed answer to "are you human?" — also asserted by the tests. */
-export const HUMAN_QUESTION_ANSWER = "לא, אני העוזר המנהלתי של צוות המשרד של AllDog 🙂";
-export const BOT_QUESTION_ANSWER = "כן, אני העוזר המנהלתי של צוות המשרד של AllDog";
+// Or (5.12): honest + where the human comes in. The "what model / technology?" answer stays the office line.
+export const HUMAN_QUESTION_ANSWER = "לא, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.";
+export const BOT_QUESTION_ANSWER = "כן, אני עוזר אוטומטי של צוות AllDog 🙂 נציגה אנושית מהצוות תחזור אליך טלפונית.";
 /** Item 43: "בן אדם או בוט?" — a bare "לא" / "No" would be ambiguous. */
 export const EITHER_QUESTION_ANSWER = "אני העוזר המנהלתי של צוות המשרד של AllDog, לא בן אדם 🙂";
 export const EN_IDENTITY_ANSWER = "I'm the AllDog office team's administrative assistant, not a person 🙂";
@@ -214,6 +215,13 @@ export function identityAnswerFor(latestUserText: string): string | null {
   if (/^(?:האם\s+)?(?:אתה|את|זה)?\s*(?:בן\s*אדם|בנאדם|אדם|אמיתי|אמיתית|בת\s*אדם)\s+או\s+(?:בוט|רובוט|ai|מכונה)$|^(?:האם\s+)?(?:אתה|את|זה)?\s*(?:בוט|רובוט|ai|מכונה)\s+או\s+(?:בן\s*אדם|בנאדם|אדם|אמיתי|אמיתית)$/iu.test(t)) return EITHER_QUESTION_ANSWER;
   if (/^(האם\s+)?(אתה|את|זה)\s+(בן\s*אדם|בנאדם|אדם|אמיתי|אמיתית|בת\s*אדם)$/u.test(t)) return HUMAN_QUESTION_ANSWER;
   if (/^(האם\s+)?(אתה|את|זה)\s+(בוט|רובוט|ai|מכונה)$/iu.test(t)) return BOT_QUESTION_ANSWER;
+  // "אני מדבר עם בן אדם?" / "אני מתכתבת עם בוט?" (Or, 5.12).
+  const talkingTo = /^(?:האם\s+)?(?:אני\s+)?(?:מדבר|מדברת|מתכתב|מתכתבת|מדברים|מתכתבים)\s+(?:עכשיו\s+)?(?:עם|מול)\s+(.+)$/u.exec(t);
+  if (talkingTo) {
+    const who = talkingTo[1].trim();
+    if (/^(?:(?:מישהו|מישהי)\s+)?(?:בן\s*אדם|בנאדם|בת\s*אדם|אדם(?:\s+אמיתי)?|מישהו\s+אמיתי|מישהי\s+אמיתית|נציג(?:ה)?(?:\s+אנושי(?:ת)?)?)$/u.test(who)) return HUMAN_QUESTION_ANSWER;
+    if (/^(?:בוט|רובוט|ai|מכונה|צ'?אט\s*בוט|בינה\s+מלאכותית)$/iu.test(who)) return BOT_QUESTION_ANSWER;
+  }
   return null;
 }
 
@@ -301,6 +309,15 @@ export function enforceOpening(isFirstReply: boolean, firstUserText: string, rep
     .trim();
   if (!body) return greeting === OPENING_GREETING ? `${greeting}\n\n${FIRST_CONTENT_QUESTION}` : greeting;
   return `${greeting}\n\n${body}`;
+}
+
+/**
+ * The bot's very first reply of the conversation (only then the opening is enforced). A conversation
+ * the bot opened itself — a missed call, a website form, a Meta lead template — is never in it.
+ * Pure — tested (Or, 5.12: the "איך קוראים לך…" completion must never reach a Meta-lead chat).
+ */
+export function isFirstBotReply(roles: string[], automaticOpening: boolean): boolean {
+  return !automaticOpening && !roles.includes("assistant");
 }
 
 /** A first message that is only a link (a YouTube short, a post) says nothing about the dog. */
