@@ -148,7 +148,13 @@ async function closePartial(conv: Conv, messages: NudgeMessage[], anchorId: stri
   const phrase = when === "after_holiday" ? partialCallbackPhrase(new Date(), true) : when === "after_shabbat" ? "אחרי השבת" : when === "soon" ? "בהקדם" : when;
   // Item 46: also by the language the bot itself was answering in (free replies only).
   const lang = detectLanguage(userWords, { botTexts: messages.filter((m) => m.role === "assistant").map((m) => m.text), botFreeTexts: messages.filter((m) => m.role === "assistant" && m.kind === "text").map((m) => m.text) });
-  const text = lang === "he" ? partialClosingText({ firstName, gender: style.gender, phrase, seed: conv.id }) : partialClosingIn(lang, phrase, firstName);
+  // Part 1 (Or, 5.12): a Meta lead gets fixed text #7.
+  const { metaRulesApply, metaWhenNow } = await import("@/lib/alldog-bot/meta-conversation");
+  const meta = await metaRulesApply({ businessId: conv.businessId, phone: conv.phone, leadId: conv.leadId });
+  const { metaText } = await import("@/lib/alldog-bot/meta-texts");
+  const text = meta
+    ? metaText("busy", await metaWhenNow(conv.businessId))
+    : lang === "he" ? partialClosingText({ firstName, gender: style.gender, phrase, seed: conv.id }) : partialClosingIn(lang, phrase, firstName);
   // Outside the 24h window WhatsApp allows no free text: the rep still gets everything below.
   const sent = botMayReply({ status: "active", lastInboundAt: conv.lastInboundAt }) ? await sendBotText(conv, text, PARTIAL_CLOSE_KIND) : false;
 
