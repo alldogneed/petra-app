@@ -163,7 +163,7 @@ describe("attribution", () => {
 
 describe("names, journal, bot context", () => {
   it("test leads are prefixed, missing names get a placeholder", () => {
-    expect(metaLeadName("בדיקה פטרה", true)).toBe("[בדיקה] בדיקה פטרה");
+    expect(metaLeadName("בדיקה פטרה", true)).toBe("(בדיקה) בדיקה פטרה");
     expect(metaLeadName(null, false)).toBe("ליד ממטה");
     expect(metaLeadName("ד", false)).toBe("ליד ממטה");
   });

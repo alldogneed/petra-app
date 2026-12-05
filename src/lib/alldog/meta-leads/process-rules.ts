@@ -12,7 +12,7 @@
  * - Late = more than 30 min from Meta's created_time to the moment of PROCESSING; unknown time = late.
  *   Late → no message; task for Racheli marked "נקלט באיחור".
  * - Test rows (Meta dummy data or a phone in ALLDOG_META_TEST_PHONES): lead name starts with
- *   "[בדיקה]", source "מטה · טופס · בדיקה", no tasks for Racheli. WhatsApp only to a listed test phone
+ *   "(בדיקה)" (round brackets — sanitizeName strips [] {} <>), source "מטה · טופס · בדיקה", no tasks for Racheli. WhatsApp only to a listed test phone
  *   that is a valid Israeli mobile.
  * - Merge into an ACTIVE lead: journal line, empty fields filled, no task. The first message is sent
  *   only when there is no live bot conversation / rep handling and none of the 3 form-lead conditions
@@ -29,7 +29,7 @@ import type { LeadAttribution } from "@/lib/lead-attribution";
 
 export const META_LEAD_SOURCE = "מטה · טופס";
 export const META_TEST_LEAD_SOURCE = "מטה · טופס · בדיקה";
-export const META_TEST_NAME_PREFIX = "[בדיקה]";
+export const META_TEST_NAME_PREFIX = "(בדיקה)";
 export const META_JOURNAL_PREFIX = "[מטה · טופס]";
 export const META_PLACEHOLDER_NAME = "ליד ממטה";
 export const META_LATE_LABEL = "נקלט באיחור";
