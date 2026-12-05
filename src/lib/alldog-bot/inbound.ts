@@ -145,6 +145,9 @@ import {
 import { isThanksOrBye } from "@/lib/alldog-bot/nudge-rules";
 import { parsePetNotesBlock } from "@/lib/lead-pet-notes";
 import { claimOnce } from "@/lib/rate-limit";
+import { metaText, type MetaWhen } from "@/lib/alldog-bot/meta-texts";
+import { capReachedWithNext, fixWrittenWarranty, isMetaBotRulesEnabled, isPriceFollowUp, isPriceOnlyBatch, isWithinRacheliHours, META_BOT_MESSAGE_CAP, metaPriceRoute } from "@/lib/alldog-bot/meta-rules";
+import { holidayBlocks, META_AFTER_HOURS_MARKER_KIND, metaRulesApply, metaWhenNow } from "@/lib/alldog-bot/meta-conversation";
 import { downloadMedia, markReadWithTyping, sendText } from "@/lib/alldog-bot/wa";
 import { alertAllDogFailure, explainFailure } from "@/lib/alldog/failure-alerts";
 import { displayMissedCallMessage, isMissedCallTemplateMessage, MISSED_CALL_CONTEXT_NOTE, MISSED_CALL_DEDUP_MS, MISSED_CALL_KINDS } from "@/lib/alldog/missed-call-rules";
@@ -348,17 +351,20 @@ async function ingestMessage(
       await addLeadCallLog(conv.leadId, `[וואטסאפ · בוט] הלקוח ביקש לסגור / להפסיק: "${text.replace(/\s+/g, " ").slice(0, 200)}". הבוט הפסיק לכתוב לו. לבדוק לפני שחוזרים אליו`).catch(() => {});
     }
     // Item 45: ONE confirmation, then silence (the status is already "stopped" — nothing else can follow).
-    const wamid = await sendText(phone, STOP_CONFIRMATION).catch(() => null);
+    // Meta lead (part 1): fixed text #9.
+    const stopText = (await metaRulesApply(conv)) ? metaText("stop") : STOP_CONFIRMATION;
+    const wamid = await sendText(phone, stopText).catch(() => null);
     if (wamid) {
       await prisma.waBotMessage
-        .create({ data: { conversationId: conv.id, role: "assistant", kind: "stop_confirmation", text: STOP_CONFIRMATION, waMessageId: wamid } })
+        .create({ data: { conversationId: conv.id, role: "assistant", kind: "stop_confirmation", text: stopText, waMessageId: wamid } })
         .catch(() => {});
     }
     console.log(`${LOG} ${maskPhone(phone)} asked to stop — conversation stopped`);
     return null;
   }
   if (conv.status === "stopped") return null; // stored, never answered
-  if (conv.status === "handoff" && shouldAutoResume(conv)) {
+  // Meta lead (part 1): after a handoff the bot never takes the conversation back.
+  if (conv.status === "handoff" && shouldAutoResume(conv) && !(await metaRulesApply(conv))) {
     // 24h without a person → the bot takes the conversation back.
     await prisma.waBotConversation.updateMany({
       where: { id: conv.id, status: "handoff" },
@@ -497,7 +503,9 @@ async function failSafeReply(item: PendingInbound, err: unknown): Promise<void> 
     };
     if (conv.status === "active" && botMayReply(conv)) {
       const lang = await conversationLanguage(conv.id);
-      const text = lang === "he" ? botFallbackText(await conversationGender(conv)) : FALLBACK[lang];
+      const text = (await metaRulesApply(conv))
+        ? metaText("failed", await metaWhenNow(conv.businessId))
+        : lang === "he" ? botFallbackText(await conversationGender(conv)) : FALLBACK[lang];
       const wamid = await sendText(conv.phone, text);
       if (wamid) {
         await prisma.waBotMessage
@@ -533,6 +541,9 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   if (!conv) return;
   const handoffMode = mode === "handoff";
   if (handoffMode ? conv.status !== "handoff" || !isWithin24hWindow(conv.lastInboundAt) : !botMayReply(conv)) return;
+  // Part 1 (Or, 5.12): a Meta lead after the handoff → the bot is fully silent.
+  const metaRules = await metaRulesApply(conv);
+  if (handoffMode && metaRules) return;
   const ref: BotConversationRef = {
     id: conv.id,
     businessId: conv.businessId,
@@ -601,6 +612,11 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
       break;
     }
   }
+
+  // Part 1 (Or, 5.12): Meta lead — fixed texts for a person / price / the cap / "אזור אחר".
+  const metaTurn = metaRules && !handoffMode ? await metaLeadTurn(item, ref, rows, rows.slice(0, lastReply + 1), batchWords) : "none";
+  if (metaTurn === "handled") return;
+  const metaPricePrefix = metaTurn === "price_prefix";
 
   // Only voice notes that could not be transcribed → "write it briefly" (once in a row; item 28a).
   if (batch.every((r) => isVoiceFailed(r))) {
@@ -756,7 +772,11 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   const namePlace = batchWords.map(namePlaceNote).find(Boolean) ?? null;
   const known = {
     // Item 34: the website form already gave the city → never asked again.
-    city: (!!formLeadSent && !!activeLead?.city) || cityAlreadyGiven(rows.map((r) => ({ role: r.role, text: customerWords(r) ?? r.text }))),
+    city:
+      (!!formLeadSent && !!activeLead?.city) ||
+      // Part 1: the Meta form's area (not "אזור אחר") counts as the city — never asked again.
+      (metaRules && !!activeLead?.area && activeLead.area !== OTHER_AREA) ||
+      cityAlreadyGiven(rows.map((r) => ({ role: r.role, text: customerWords(r) ?? r.text }))),
     dogName: batchWords.some((t) => !!parseNamePlace(t)) || userWords.some((t) => !!parseNamePlace(t)),
   };
   // The closing was already sent → answer questions only, never repeat it (Or, 24/10).
@@ -791,6 +811,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
         ? `הלקוח שלח גם הודעה קולית שלא הצלחת לשמוע. בקש בעדינות שיכתוב בקצרה מה אמר בה ("${VOICE_FAILED_REPLY}"), בלי להזכיר נציגה.`
         : null,
       namePlace,
+      metaPricePrefix ? META_PRICE_SENT_NOTE : null,
       minor ? MINOR_NOTE : null,
       partialMissing && !handoffMode ? partialResumeNote(partialMissing) : null,
       // Item 38: a price question in this batch, no price sent yet → this answer carries a number.
@@ -825,7 +846,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   let text = applyAddressStyle(applyConversationGuards(enforceIdentityAnswer(latestUserText, dropLimitationLines(result.reply)), priorBotTexts, {
     userTexts: userWords,
     known,
-    priceAskedNow: batchWords.some((t) => asksPrice(t)),
+    priceAskedNow: !metaPricePrefix && batchWords.some((t) => asksPrice(t)),
     safety: safetyCase,
   }), style);
   text = stripVocativeName(text, voiceName);
@@ -862,7 +883,11 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
       serious: ref.serious,
     });
   }
-  if (executor.closing && !closed) {
+  if (executor.closing && !closed && metaRules) {
+    // Part 1: a Meta lead's closing = fixed text #1 (never an invitation to keep writing to the bot).
+    executor.closing = metaText("closing", await metaWhenNow(conv.businessId));
+    text = withClosing(dropRepeatedClosingLines(text), executor.closing);
+  } else if (executor.closing && !closed) {
     // After schedule_callback / handoff_to_human the last message is always the fixed closing.
     text = withClosing(text, executor.closing);
   } else if (!handoffMode) {
@@ -907,8 +932,9 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
     if (!result.handedOff) {
       // Refusal / empty answer: a person takes over rather than the customer being ignored.
       await createDbExecutor(ref).handoff({ reason: `הבוט לא הצליח לענות (${result.stopReason ?? "ללא תשובה"})`, urgency: "normal" });
-      text =
-        lang === "he"
+      text = metaRules
+        ? metaText("failed", await metaWhenNow(conv.businessId))
+        : lang === "he"
           ? handoffClosingText(await closingWhenNow(conv.businessId), style.gender, { serious: ref.serious })
           : closingIn(lang, await closingWhenNow(conv.businessId), { transition: false, serious: ref.serious });
       afterHandoff = true;
@@ -939,7 +965,7 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
   if (guideToSend) {
     extraParts.push(guideLinkMessage(guideToSend));
     extraKinds.push(GUIDE_LINK_MESSAGE_KIND);
-  } else if (lang === "he" && !offer && !handoffMode && !minor && !ref.serious && !userWords.some((t) => mentionsHumanBite(t))) {
+  } else if (lang === "he" && !offer && !handoffMode && !minor && !ref.serious && !userWords.some((t) => mentionsHumanBite(t)) && !(metaRules && (executor.closing || closed))) {
     const entry = executor.guideSlug ? guideBySlug(executor.guideSlug) : await rememberedGuide(conv.id);
     const basics = !!executor.closing || closed || (await leadHasBasics(ref));
     // Item 41: the offer goes in its own message, never next to an open question of the bot.
@@ -949,11 +975,28 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
     }
   }
 
+  // Part 1 (Or, 5.12): "אחריות כתובה" → "אחריות מקצועית" in every conversation (flag on).
+  if (isMetaBotRulesEnabled()) text = fixWrittenWarranty(text);
   // A newer message arrived while the model was thinking → its own run will answer.
   if ((await latestInboundId(conv.id)) !== item.waMessageId) return;
   // Closing turn: the bot's answer · transition + closing = 2 messages (item 35); the guide offer / link on its own after them.
   const mainParts = text ? splitReply(text, 2) : [];
-  await sendParts(item, conv.phone, [...mainParts, ...extraParts], afterHandoff, [...mainParts.map(() => "text"), ...extraKinds]);
+  if (metaPricePrefix) {
+    // Part 1: a price question inside a longer message → msg #5 first, then the model's answer.
+    mainParts.unshift(metaText("price", await metaWhenNow(conv.businessId)));
+  }
+  if (metaRules && !handoffMode && !executor.closing && !closed && !afterHandoff) {
+    // Part 1: the 12-message cap holds inside a turn too — a reply that would reach the 12th message → msg #2 instead.
+    const sentSoFar = await prisma.waBotMessage.count({ where: { conversationId: conv.id, role: "assistant" } });
+    if (capReachedWithNext(sentSoFar + mainParts.length + extraParts.length - 1)) {
+      await sendParts(item, conv.phone, [metaText("cap", await metaWhenNow(conv.businessId))], false, [META_FIXED_KIND]);
+      await createDbExecutor(ref).handoff({ reason: `תקרת ${META_BOT_MESSAGE_CAP} הודעות בבוט`, urgency: "urgent" });
+      await summarizeBotConversation(conv.id);
+      return;
+    }
+  }
+  const mainKinds = mainParts.map((_, i) => (metaPricePrefix && i === 0 ? META_FIXED_KIND : "text"));
+  await sendParts(item, conv.phone, [...mainParts, ...extraParts], afterHandoff, [...mainKinds, ...extraKinds]);
   // The conversation just ended (closing / handoff) → one summary in the lead journal (item 27i).
   if ((executor.closing && !closed) || (afterHandoff && !handoffMode)) await summarizeBotConversation(conv.id);
 }
@@ -1038,6 +1081,13 @@ async function handleHandoffMessages(item: PendingInbound): Promise<void> {
     }
   } catch (err) {
     console.error(`${LOG} handoff alert failed:`, err instanceof Error ? err.message : err);
+  }
+
+  // Part 1 (Or, 5.12): a Meta lead after the handoff → silence. Racheli got everything above; outside
+  // her hours the customer gets msg #8 once per conversation (it does not count as a human answer).
+  if (await metaRulesApply(conv)) {
+    await afterHoursNoticeOnce(item, conv.id, conv.businessId, conv.phone, now);
+    return;
   }
 
   // A rep answering from Petra right now → the bot does not talk over them.
@@ -1489,6 +1539,79 @@ async function nextMissingQuestion(
     if (q && !recent.includes(q)) return q;
   }
   return null;
+}
+
+// ─── Part 1: Meta lead conversation rules (Or, 5.12.2026; ALLDOG_META_BOT_RULES_ENABLED) ────────
+
+const OTHER_AREA = "אזור אחר";
+const META_FIXED_KIND = "meta_fixed";
+
+/**
+ * Fixed texts before any model turn: a person asked (#4), a price follow-up (#6), the city after
+ * "אזור אחר" (#3 — always to Racheli, even a city in the service area), the 12-message cap (#2),
+ * a general / intensive price question (#5 + the next missing question). Fixed texts go out as is —
+ * none of the reply guards run on them. True = handled.
+ */
+async function metaLeadTurn(
+  item: PendingInbound,
+  ref: BotConversationRef,
+  rows: Array<{ role: string; kind: string; text: string }>,
+  priorRows: Array<{ role: string; kind: string; text: string }>,
+  batchWords: string[]
+): Promise<"handled" | "price_prefix" | "none"> {
+  // The cap counts every bot message of the conversation (first template + reminders), not this session.
+  const botTexts = (await prisma.waBotMessage.findMany({ where: { conversationId: ref.id, role: "assistant" }, select: { text: true } })).map((r) => r.text);
+  const when = await metaWhenNow(ref.businessId);
+  const lead = await findLeadByPhone(ref.businessId, ref.phone).catch(() => null);
+  const toRacheli = async (key: Parameters<typeof metaText>[0], reason: string, urgency: "normal" | "urgent") => {
+    await sendParts(item, ref.phone, [metaText(key, when)], false, [META_FIXED_KIND]);
+    await createDbExecutor(ref).handoff({ reason, urgency });
+    await summarizeBotConversation(ref.id);
+    return "handled" as const;
+  };
+  const said = (rs: typeof rows) => rs.map((r) => ({ role: r.role, text: customerWords(r) ?? r.text }));
+
+  if (batchWords.some((t) => isHumanRequest(t))) return toRacheli("human", "הלקוח ביקש לדבר עם נציגה", "normal");
+  const route = metaPriceRoute(batchWords, botTexts);
+  if (route === "follow_up" || batchWords.some((t) => isPriceFollowUp(t, botTexts))) return toRacheli("priceFollowUp", "שאלת המשך על מחיר", "normal");
+
+  // "אזור אחר" in the form: the message that gives the city (an answer to the city question or
+  // "דנה מחולון") → Racheli checks the area, even when the city is inside the service area.
+  if (lead?.area === OTHER_AREA && batchWords.length && !cityAlreadyGiven(said(priorRows)) && cityAlreadyGiven(said(rows))) {
+    const place = batchWords.map((t) => parseNamePlace(t)?.place).find(Boolean);
+    const city = (place ?? batchWords.join(" ")).replace(/\s+/g, " ").trim().slice(0, 60);
+    await addLeadCallLog(lead.id, `[וואטסאפ · בוט] לבדיקת אזור: ${city}`).catch(() => {});
+    return toRacheli("otherArea", `לבדיקת אזור: ${city}`, "normal");
+  }
+
+  if (capReachedWithNext(botTexts.length)) return toRacheli("cap", `תקרת ${botTexts.length + 1} הודעות בבוט`, "urgent");
+
+  if (route === "from_price") {
+    // A longer message (details + the price question) → #5 goes first and the model still answers the rest.
+    if (!isPriceOnlyBatch(batchWords)) return "price_prefix";
+    const parts = [metaText("price", when)];
+    if (!capReachedWithNext(botTexts.length + 1)) {
+      const userWords = rows.filter((r) => r.role === "user").map((r) => customerWords(r)).filter((t): t is string => !!t);
+      const cityKnown = (!!lead?.area && lead.area !== OTHER_AREA) || cityAlreadyGiven(said(rows));
+      const next = await nextMissingQuestion(ref.businessId, ref.phone, "he", userWords, botTexts, cityKnown);
+      if (next) parts.push(next);
+    }
+    await sendParts(item, ref.phone, parts, false, parts.map((_, i) => (i === 0 ? META_FIXED_KIND : "text")));
+    return "handled";
+  }
+  return "none";
+}
+
+const META_PRICE_SENT_NOTE =
+  "הודעת המחיר הקבועה (החל מ-5,500 ש״ח עם אחריות מקצועית, המחיר המדויק אחרי שיחה עם הצוות) כבר נשלחת ללקוח בהודעה נפרדת לפני תשובתך. אל תזכיר מחיר ואל תחזור עליה — המשך מהמידע האחר שהלקוח כתב.";
+
+/** Msg #8 after the handoff, outside Racheli's hours, once per conversation (persistent system marker). */
+async function afterHoursNoticeOnce(item: PendingInbound, conversationId: string, businessId: string, phone: string, now: Date): Promise<void> {
+  if (isWithinRacheliHours(now, await holidayBlocks(businessId, now))) return;
+  const sent = await prisma.waBotMessage.findFirst({ where: { conversationId, role: "system", kind: META_AFTER_HOURS_MARKER_KIND }, select: { id: true } });
+  if (sent || !(await claimOnce(`alldog-meta-after-hours:${conversationId}`, 10 * 60))) return;
+  await prisma.waBotMessage.create({ data: { conversationId, role: "system", kind: META_AFTER_HOURS_MARKER_KIND, text: "הודעה 8 (מחוץ לשעות) נשלחה" } });
+  await sendParts(item, phone, [metaText("afterHours")], true, [META_FIXED_KIND]);
 }
 
 /** A customer message older than this with no answer from the bot = the bot dropped it. */
