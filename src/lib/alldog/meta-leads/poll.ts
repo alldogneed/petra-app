@@ -298,12 +298,43 @@ export function tokenExpiryProblem(
   return null;
 }
 
+/** Templates the Meta flow sends; their status goes into the daily check when ALLDOG_WA_WABA_ID is set. */
+export const META_FLOW_TEMPLATES = ["meta_lead_first_contact", "meta_lead_first_contact_basic", "meta_lead_reminder"];
+
+async function templateStatuses(fetchFn: FetchFn): Promise<Record<string, string> | null> {
+  const waba = readEnv("ALLDOG_WA_WABA_ID");
+  const token = readEnv("ALLDOG_WA_TOKEN");
+  if (!waba || !token) return null;
+  try {
+    const version = readEnv("ALLDOG_WA_GRAPH_VERSION") || "v23.0";
+    const res = await fetchFn(`https://graph.facebook.com/${version}/${waba}/message_templates?fields=name,status&limit=200`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => null)) as { data?: Array<{ name?: string; status?: string }> } | null;
+    if (!res.ok || !body?.data) return null;
+    const out: Record<string, string> = {};
+    for (const name of META_FLOW_TEMPLATES) out[name] = body.data.find((t) => t.name === name)?.status ?? "MISSING";
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Once a day. The token debugs itself; if Meta refuses that (not an app token / developer), the
- * check is skipped and only logged — a revoked token is still caught by the pull itself (auth alert).
+ * Once a day. The token debugs itself. The result (validity, expiry, days left) is stored
+ * (cron-config.ts) and returned as `config.token` on every run. Meta refusing the check → alert
+ * (once a day), so a silent "unavailable" can never hide a token problem (Or, 5.12).
  */
-async function dailyTokenCheck(cfg: PollConfig, now: Date, fetchFn: FetchFn): Promise<"ok" | "alerted" | "not_due" | "unavailable"> {
+export async function dailyTokenCheck(cfg: PollConfig, now: Date, fetchFn: FetchFn): Promise<"ok" | "alerted" | "not_due" | "unavailable"> {
   if (!(await claimOnce("alldog-meta-poll:token-check", 24 * 60 * 60))) return "not_due";
+  const { saveTokenCheck, expiryFields } = await import("@/lib/alldog/meta-leads/cron-config");
+  const templates = await templateStatuses(fetchFn);
+  const unavailable = async (errorCode: number | null, why: string) => {
+    await saveTokenCheck({ status: "unavailable", checkedAt: now.toISOString(), isValid: null, expiresAt: null, dataAccessExpiresAt: null, daysToExpiry: null, errorCode, templates });
+    await alert(why, "בדיקת הטוקן של משיכת הלידים ממטה נכשלה (debug_token). המשיכה עצמה ממשיכה; לבדוק את הטוקן ידנית.");
+    return "unavailable" as const;
+  };
   try {
     const qs = new URLSearchParams({ input_token: cfg.token });
     const res = await fetchFn(`https://graph.facebook.com/${cfg.version}/debug_token?${qs.toString()}`, {
@@ -313,14 +344,27 @@ async function dailyTokenCheck(cfg: PollConfig, now: Date, fetchFn: FetchFn): Pr
     const body = (await res.json().catch(() => null)) as { data?: { is_valid?: boolean; expires_at?: number; data_access_expires_at?: number }; error?: { code?: number } } | null;
     if (!res.ok || body?.error || !body?.data) {
       console.warn("alldog meta poll: debug_token unavailable", res.status, body?.error?.code ?? "");
-      return "unavailable";
+      return await unavailable(body?.error?.code ?? null, `debug_token_unavailable_${res.status}`);
     }
+    const exp = expiryFields(body.data.expires_at, now);
+    const dataExp = expiryFields(body.data.data_access_expires_at, now);
     const problem = tokenExpiryProblem(body.data, now);
-    if (!problem) return "ok";
-    return (await alert(problem, "להחליף את ALLDOG_META_LEADS_TOKEN ב-Vercel (טוקן חדש של AllDog-Leads)")) ? "alerted" : "ok";
+    const alerted = problem ? await alert(problem, "להחליף את ALLDOG_META_LEADS_TOKEN ב-Vercel (טוקן חדש של AllDog-Leads)") : false;
+    const status = alerted ? "alerted" : "ok";
+    await saveTokenCheck({
+      status,
+      checkedAt: now.toISOString(),
+      isValid: body.data.is_valid ?? null,
+      expiresAt: exp.at,
+      dataAccessExpiresAt: dataExp.at,
+      daysToExpiry: exp.days,
+      errorCode: null,
+      templates,
+    });
+    return status;
   } catch (err) {
     console.warn("alldog meta poll: debug_token failed", err instanceof Error ? err.message : err);
-    return "unavailable";
+    return await unavailable(null, "debug_token_failed");
   }
 }
 

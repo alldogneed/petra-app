@@ -24,5 +24,8 @@ export async function GET(request: NextRequest) {
   const processed = await processMetaIntakes();
   const { processDueMetaFirstMessages } = await import("@/lib/alldog/meta-leads/first-message");
   const firstMessages = processed.skipped ? null : await processDueMetaFirstMessages();
-  return NextResponse.json({ ok: !result.error, ...result, processed, firstMessages, timestamp: new Date().toISOString() });
+  // Or (5.12): setup snapshot for the daily pulse check — flags, test-phone tails, last token check. No secrets.
+  const { metaCronConfig } = await import("@/lib/alldog/meta-leads/cron-config");
+  const config = await metaCronConfig().catch(() => null);
+  return NextResponse.json({ ok: !result.error, ...result, processed, firstMessages, config, timestamp: new Date().toISOString() });
 }
