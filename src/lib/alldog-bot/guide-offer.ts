@@ -88,9 +88,9 @@ export function guideLinkMessage(entry: KnowledgeEntry): string {
   return `הנה 🙂 ${line}\n${entry.url}`;
 }
 
-const YES_RE = /^(?:כן|בטח|ברור|בשמחה|אשמח|יאללה|שלח|שלחי|תשלח|תשלחי|תשלחו|שלחו|כמובן|למה לא|👍|👌)(?![\p{L}])/iu;
+const YES_RE = /^(?:כן|בטח|ברור|בשמחה|אשמח|נשמח|בהחלט|יאללה|שלח|שלחי|תשלח|תשלחי|תשלחו|שלחו|כמובן|למה לא|רוצה|מעוניין|מעוניינת|👍|👌)(?![\p{L}])/iu;
 /** Words that are a yes only as the whole message ("אפשר" can open a new question). */
-const WEAK_YES_RE = /^(?:אפשר|בבקשה|סבבה|אוקיי|אוקי|ok|okay|יס|טוב|נשמע טוב|מעולה|🙏)$/iu;
+const WEAK_YES_RE = /^(?:אפשר|אפשרי|אפשרי ביותר|בבקשה|סבבה|אוקיי|אוקי|ok|okay|יס|טוב|נשמע טוב|מעולה|🙏)$/iu;
 
 /** The customer said yes to the offer ("כן", "בטח", "שלח", 👍…). Pure — tested. */
 export function isYesToOffer(text: string): boolean {
@@ -108,6 +108,35 @@ export function isOnlyYes(text: string): boolean {
 /** The customer asks for something to read ("יש משהו לקרוא?", "תשלח לי מאמר"). Pure — tested. */
 export function asksForReading(text: string): boolean {
   return /(?:משהו|חומר|מאמר|מדריך|כתבה)\s*(?:ל|כדי ל)?קרוא|חומר\s+קריאה|(?:תשלח|תשלחי|תשלחו|שלח|שלחי|יש|יש לכם|אפשר|אפשרי)\s+(?:לי\s+)?(?:\S+\s+){0,2}?(?:מאמר|מדריך|חומר|משהו לקרוא)/u.test(text);
+}
+
+/**
+ * The customer chases the link after an offer ("אתה שולח?", "לא שלחת", "איפה הקישור") — Or's test
+ * conversation, 5.12.2026: three "הנה הקישור:" without a link. Pure — tested.
+ */
+export function chasesGuideLink(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  return (
+    /(?:^|\s)(?:אתה|את|אתם)?\s*(?:שולח|שולחת|שולחים)\s*\??\s*$/u.test(t) ||
+    /(?:^|\s)(?:לא|עוד לא)\s+(?:שלחת|שלחתם|שלחתי?ם|הגיע|קיבלתי|רואה)/u.test(t) ||
+    /(?:איפה|מה עם|אין)\s+(?:ה)?(?:קישור|לינק|מדריך|מאמר)/u.test(t)
+  );
+}
+
+const LINK_CLAIM_RE = /(?:הנה|מצרף|מצרפת|שולח לך|שולחת לך|שלחתי לך)\s+(?:לך\s+)?(?:את\s+)?(?:ה)?(?:קישור|לינק|מדריך|מאמר)/u;
+
+/** The model says it is sending a link / guide, but the text has no URL. Pure — tested. */
+export function claimsLinkWithoutUrl(text: string): boolean {
+  return LINK_CLAIM_RE.test(text) && !/https?:\/\//.test(text);
+}
+
+/** Drop the lines that promise a link that is not there. Pure — tested. */
+export function dropLinkClaims(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !LINK_CLAIM_RE.test(l))
+    .join("\n")
+    .trim();
 }
 
 export type OfferState = { slug: string; status: "pending" | "accepted" | "declined" | "sent"; /** item 41: customer turns since the offer */ turns?: number };

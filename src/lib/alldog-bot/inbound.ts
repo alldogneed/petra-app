@@ -24,6 +24,9 @@ import { onPartialResume, partialClosedMissing } from "@/lib/alldog-bot/nudge";
 import { describeImage, descriptionLine, imageBlockFor, mediaLogText, mediaRefsFor, saveMediaRef } from "@/lib/alldog-bot/images";
 import {
   asksForReading,
+  chasesGuideLink,
+  claimsLinkWithoutUrl,
+  dropLinkClaims,
   claimOffer,
   GUIDE_LINK_MESSAGE_KIND,
   GUIDE_OFFER_MESSAGE_KIND,
@@ -699,6 +702,14 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
     } else {
       await setOfferStatus(offer.id, { ...offer.state, turns: (offer.state.turns ?? 0) + 1 });
     }
+  }
+  if (!guideToSend && offer && !handoffMode && customerLines(batchWords).some((l) => chasesGuideLink(l))) {
+    // "אתה שולח?" / "לא שלחת" after an offer → the link, whatever the offer's status (Or, 5.12).
+    const entry = guideBySlug(offer.state.slug);
+    if (entry) {
+      await setOfferStatus(offer.id, { slug: entry.slug, status: "sent" });
+      guideToSend = entry;
+    }
   } else if (!offer && !handoffMode && asksForReading(batchText)) {
     // The customer asked for something to read → straight away, no offer.
     const entry = (await rememberedGuide(conv.id)) ?? preciseGuideFor(userWords.join(" "));
@@ -908,6 +919,16 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
 
   // Item 39 addition: guide links never come from the model; a precise guide is offered once the basics are in.
   text = stripGuideLinks(text);
+  if (!guideToSend && claimsLinkWithoutUrl(text)) {
+    // The model wrote "הנה הקישור:" — the link comes from code only: send it when an offer exists, else drop the promise.
+    const entry = offer && !handoffMode ? guideBySlug(offer.state.slug) : null;
+    if (entry && offer) {
+      await setOfferStatus(offer.id, { slug: entry.slug, status: "sent" });
+      guideToSend = entry;
+    } else {
+      text = dropLinkClaims(text);
+    }
+  }
   if (executor.guideSlug) await rememberGuide(conv.id, executor.guideSlug);
   const extraParts: string[] = [];
   const extraKinds: string[] = [];
