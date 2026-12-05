@@ -145,6 +145,7 @@ import {
 import { isThanksOrBye } from "@/lib/alldog-bot/nudge-rules";
 import { parsePetNotesBlock } from "@/lib/lead-pet-notes";
 import { claimOnce } from "@/lib/rate-limit";
+import { autoReplyJournal, CUSTOMER_AUTO_REPLY_KIND, isAutoReplyFilterEnabled, isCustomerAutoReply } from "@/lib/alldog-bot/auto-reply";
 import { downloadMedia, markReadWithTyping, sendText } from "@/lib/alldog-bot/wa";
 import { alertAllDogFailure, explainFailure } from "@/lib/alldog/failure-alerts";
 import { displayMissedCallMessage, isMissedCallTemplateMessage, MISSED_CALL_CONTEXT_NOTE, MISSED_CALL_DEDUP_MS, MISSED_CALL_KINDS } from "@/lib/alldog/missed-call-rules";
@@ -297,6 +298,32 @@ async function ingestMessage(
     where: { businessId_phone: { businessId, phone } },
     select: { id: true, lastInboundAt: true, summaryCallLogId: true, status: true },
   });
+  // Or (5.12): the customer's own WhatsApp Business auto-reply to our message → stored as a system
+  // row + one journal line; NOT a reply (no bot answer, no urgency, lastInboundAt untouched).
+  if (before && cls.kind === "text" && isAutoReplyFilterEnabled()) {
+    const ours = await prisma.waBotMessage.findFirst({
+      where: { conversationId: before.id, role: "assistant" },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    const secs = ours ? (at.getTime() - ours.createdAt.getTime()) / 1000 : null;
+    if (isCustomerAutoReply(text, secs)) {
+      try {
+        await prisma.waBotMessage.create({
+          data: { conversationId: before.id, role: "system", kind: CUSTOMER_AUTO_REPLY_KIND, text: text.slice(0, 4000), waMessageId: m.id! },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return null; // Meta retry
+        throw err;
+      }
+      const conv = await prisma.waBotConversation.findUnique({ where: { id: before.id }, select: { leadId: true } });
+      if (conv?.leadId && (await claimOnce(`alldog-bot-auto-reply:${before.id}`, 60 * 60))) {
+        await addLeadCallLog(conv.leadId, autoReplyJournal(text)).catch(() => {});
+      }
+      console.log(`${LOG} ${maskPhone(phone)} customer auto-reply — ignored`);
+      return null;
+    }
+  }
   if (before?.summaryCallLogId && startsNewSession(before.lastInboundAt, at)) {
     await prisma.waBotConversation.update({ where: { id: before.id }, data: { summaryCallLogId: null } });
   }
