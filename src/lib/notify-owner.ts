@@ -572,6 +572,23 @@ export async function notifyOwnerAllDog(p: { title: string; lines: string[]; url
     },
     { name: LEGACY_OWNER_TEMPLATE, params: ["AllDog", oneLine(p.lines[0] ?? "-").slice(0, 120) || "-", oneLine(p.title).slice(0, 120), dateLabel] },
   ];
+  // ALLDOG_STAFF_ALERT_FALLBACK_ENABLED: the new UTILITY staff template first (petra_alldog_owner_alert is
+  // frequency-capped by Meta, 131049, and "accepted" never moves the chain on). Until Meta approves it,
+  // it is rejected at send time and the old order follows. The email below always goes.
+  const { isStaffAlertFallbackOn, STAFF_ALERT_TEMPLATE, NOT_GIVEN } = await import("@/lib/alldog/staff-alert");
+  if (isStaffAlertFallbackOn()) {
+    templates.unshift({
+      name: STAFF_ALERT_TEMPLATE,
+      params: [
+        oneLine(p.title).slice(0, 120) || NOT_GIVEN,
+        oneLine(p.lines[0] ?? "").slice(0, 120) || NOT_GIVEN,
+        NOT_GIVEN,
+        details.slice(0, 300) || NOT_GIVEN,
+        NOT_GIVEN,
+        NOT_GIVEN,
+      ],
+    });
+  }
   await Promise.allSettled([
     sendOwnerWhatsApp(waMessage, templates),
     sendOwnerEmail(`🐶 AllDog: ${oneLine(p.title)}`, emailHtml),
