@@ -1525,7 +1525,12 @@ async function nextMissingQuestion(
   const pet = parsePetNotesBlock(lead?.notes ?? null);
   const problem =
     !!lead?.requestedService ||
-    userWords.some((t) => !isGenericFirstMessage(t) && !isBareGreeting(t) && t.replace(/\s+/g, "").length >= 12);
+    // 3747, 6/12: a price / routes / "do you come to the north?" question tells nothing about the dog.
+    userWords.some(
+      (t) =>
+        !isGenericFirstMessage(t) && !isBareGreeting(t) && t.replace(/\s+/g, "").length >= 12 &&
+        (mentionsDogNeed(t) || !(asksPrice(t) || /מסלול|מחירון|(?:מגיע|מגיעים|עובדים|פעילים)\s+(?:גם\s+)?(?:ל|ב)/u.test(t)))
+    );
   const missing = missingBasics({
     problem,
     dogName: !!pet?.name,

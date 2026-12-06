@@ -263,10 +263,13 @@ export function missingBasics(known: { problem: boolean; dogName: boolean; city:
 /**
  * A reply before the closing must end with a question (9703, 8040 — 2 & 5/11: an answer without a
  * question got no reminder and the customer never wrote again). Appends `question` when the
- * reply has no "?" at all. Pure.
+ * reply has no "?" outside the opening greeting. Pure.
  */
 export function ensureEndsWithQuestion(reply: string, question: string | null): string {
-  if (!question || !reply.trim() || reply.includes("?") || reply.includes("؟")) return reply;
+  // 3747, 6/12: the "?" of the greeting ("היי, מה קורה? כאן צוות AllDog 🙂") is not a question the
+  // customer can answer — a price answer after it went out with nothing to reply to.
+  const body = reply.replace(/^[^\n]*מה\s+קורה\?[^\n]*AllDog[^\n]*(?:\n|$)/u, "");
+  if (!question || !reply.trim() || body.includes("?") || body.includes("؟")) return reply;
   return `${reply.trim()}\n\n${question}`;
 }
 
