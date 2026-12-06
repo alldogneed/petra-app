@@ -84,7 +84,24 @@ export async function sendLeadAlert(input: LeadAlertInput): Promise<void> {
     try {
       for (const templateName of LEAD_TEMPLATES) {
         const res = await sendWhatsAppTemplate({ to: p, templateName, bodyParams, businessId, context: "lead_alert" });
-        if (res.success) return;
+        if (res.success) {
+          // AllDog → its sales rep: kept for the WhatsApp-failure fallback (flag ALLDOG_STAFF_ALERT_FALLBACK_ENABLED).
+          const { rememberLeadAlertForRep } = await import("@/lib/alldog/staff-alert");
+          const { maskPhone } = await import("@/lib/whatsapp-failure");
+          await rememberLeadAlertForRep({
+            businessId,
+            toPhone: p,
+            wamid: res.messageSid,
+            content: {
+              title: returning ? RETURNING_LEAD_TITLE : "ליד חדש נכנס",
+              who: `${lead.name} · ${phoneParam}`,
+              maskedWho: `${lead.name} · ${maskPhone(lead.phone)}`,
+              details: `שירות: ${serviceParam} · אזור: ${cityParam} · מקור: ${sourceParam}${stageLine}`,
+              url: `${(process.env.APP_URL || "https://petra-app.com").replace(/\/$/, "")}/leads`,
+            },
+          }).catch(() => {});
+          return;
+        }
         console.error(`[lead-alert] template ${templateName} failed for`, p, "-", res.error);
       }
       const freeform = await sendWhatsAppMessage({ to: p, body: freeText, businessId, context: "lead_alert" });

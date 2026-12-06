@@ -47,6 +47,7 @@ export const WHATSAPP_CONTEXT_LABELS: Record<string, string> = {
 const NON_CUSTOMER_CONTEXTS = new Set([
   "lead_alert",
   "voice_rep_alert",
+  "meta_watchdog",
   "security_alert",
   "booking_owner_alert",
   "contract_signed",

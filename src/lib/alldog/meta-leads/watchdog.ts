@@ -94,20 +94,24 @@ async function alert(businessId: string, conv: { id: string; phone: string }, le
   const { salesRepPhone } = voiceAgentSettings();
   const to = salesRepPhone ? toWhatsAppPhone(salesRepPhone) : null;
   if (to) {
-    const { sendWithTemplateChain } = await import("@/lib/whatsapp-template-chain");
-    const r = await sendWithTemplateChain({
+    const { sendStaffAlert, leadAlertFields, isStaffAlertFallbackOn } = await import("@/lib/alldog/staff-alert");
+    const extra = isStaffAlertFallbackOn() ? await leadAlertFields(businessId, leadId) : { problem: null, area: null, stage: null };
+    const r = await sendStaffAlert({
+      businessId,
       to,
-      steps: [
+      context: META_WATCHDOG_CONTEXT,
+      alertKey: conv.id,
+      fields: { type: META_WATCHDOG_TASK_PREFIX, name, phone, ...extra },
+      sourceLabel: "לא טופל",
+      content: { title: t.title, who: t.who, maskedWho: `${name} · ${maskPhone(phone)}`, details: t.details, url },
+      // Flag ALLDOG_STAFF_ALERT_FALLBACK_ENABLED off → the chain as before.
+      legacySteps: [
         { name: "petra_alldog_owner_alert", params: [t.title, t.who, t.details, url] },
         { name: "petra_lead_notification", params: [t.title, phone, t.details.slice(0, 200)] },
         { name: "petra_biz_lead_alert", params: [t.title, phone, t.details.slice(0, 200)] },
       ],
-      fallbackBody: `${t.title}\n${t.who}\n${t.details}\n${url}`,
-      businessId,
-      context: META_WATCHDOG_CONTEXT,
-      templateOnly: true,
-    }).catch((e) => ({ success: false, error: e instanceof Error ? e.message : String(e) }));
-    if (!r.success) console.error(`${LOG} WhatsApp to Racheli not sent — ${("error" in r && r.error) || "unknown"}`);
+    });
+    if (!r.success) console.error(`${LOG} WhatsApp to Racheli not sent — ${r.error || "unknown"}`);
   } else {
     console.warn(`${LOG} ALLDOG_SALES_REP_PHONE not set — Racheli gets the task only`);
   }

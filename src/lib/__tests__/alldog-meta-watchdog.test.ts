@@ -3,7 +3,7 @@
  * Real watchdog / detection code; Prisma = in-memory store; the WhatsApp senders are mocks.
  */
 type Row = Record<string, any>;
-const db = { leads: [] as Row[], stages: [] as Row[], intakes: [] as Row[], convs: [] as Row[], msgs: [] as Row[], callLogs: [] as Row[], tasks: [] as Row[], blocks: [] as Row[] };
+const db = { leads: [] as Row[], stages: [] as Row[], intakes: [] as Row[], convs: [] as Row[], msgs: [] as Row[], callLogs: [] as Row[], tasks: [] as Row[], blocks: [] as Row[], audit: [] as Row[] };
 
 function cmp(value: any, cond: any): boolean {
   if (cond === null || typeof cond !== "object" || cond instanceof Date) {
@@ -52,6 +52,7 @@ const mockPrisma: Row = {
   callLog: table(() => db.callLogs),
   task: table(() => db.tasks),
   availabilityBlock: table(() => db.blocks),
+  auditLog: table(() => db.audit),
 };
 jest.mock("@/lib/prisma", () => ({ __esModule: true, default: mockPrisma, prisma: mockPrisma }));
 jest.mock("@/lib/alldog/config", () => ({
@@ -137,7 +138,9 @@ describe("processMetaWatchdog", () => {
     db.callLogs = [];
     db.tasks = [];
     db.blocks = [];
+    db.audit = [];
     process.env = { ...ENV, ALLDOG_META_BOT_RULES_ENABLED: "true" };
+    delete process.env.ALLDOG_STAFF_ALERT_FALLBACK_ENABLED;
     delete process.env.ALLDOG_META_WATCHDOG_NOTIFY_OWNER;
   });
   afterAll(() => {
@@ -159,6 +162,27 @@ describe("processMetaWatchdog", () => {
     expect(await processMetaWatchdog(new Date(NOW.getTime() + 24 * H))).toMatchObject({ alerted: 0 });
     expect(chain).toHaveBeenCalledTimes(1);
     expect(db.tasks).toHaveLength(1);
+  });
+
+  it("ALLDOG_STAFF_ALERT_FALLBACK_ENABLED=true → staff chain (no petra_alldog_owner_alert) with the lead's problem / area / stage; kept for the webhook", async () => {
+    process.env.ALLDOG_STAFF_ALERT_FALLBACK_ENABLED = "true";
+    Object.assign(db.leads[0], { problem: "נביחות על אנשים", area: "רמת גן" });
+    Object.assign(db.stages[0], { name: "הועבר לנציגה", businessId: "biz" });
+    chain.mockResolvedValueOnce({ success: true, messageSid: "wamid.w1" } as never);
+    expect(await processMetaWatchdog(NOW)).toMatchObject({ alerted: 1 });
+    const steps = chain.mock.calls[0][0].steps as Array<{ name: string; params: string[] }>;
+    expect(steps.map((s) => s.name)).toEqual(["petra_staff_alert", "petra_lead_notification", "petra_biz_lead_alert"]);
+    expect(steps[0].params).toEqual(["ליד ממטה לא טופל 3 שעות עבודה", "דנה כהן", "0541234567", "נביחות על אנשים", "רמת גן", "הועבר לנציגה"]);
+    expect(steps[1].params).toHaveLength(5);
+    expect(db.audit).toHaveLength(1);
+    expect(db.audit[0]).toMatchObject({ action: "ALLDOG_STAFF_ALERT_SENT", targetId: "wamid.w1" });
+    expect(JSON.parse(db.audit[0].metadataJson).maskedWho).toBe("דנה כהן · 054-***-567");
+  });
+
+  it("staff flag off → the chain as before (petra_alldog_owner_alert first), nothing kept", async () => {
+    await processMetaWatchdog(NOW);
+    expect(chain.mock.calls[0][0].steps[0].name).toBe("petra_alldog_owner_alert");
+    expect(db.audit).toHaveLength(0);
   });
 
   it("2:59 working hours (Tue 11:59) → no alert yet", async () => {

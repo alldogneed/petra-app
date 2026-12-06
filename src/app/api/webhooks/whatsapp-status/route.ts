@@ -166,6 +166,14 @@ export async function POST(request: NextRequest) {
 
       if (s.status === "failed") {
         console.error("[whatsapp-status] delivery FAILED:", s.id, existing.context, err?.code, err?.title);
+        // AllDog staff alert to the sales rep (flag ALLDOG_STAFF_ALERT_FALLBACK_ENABLED): email to her +
+        // alert to Or, once per message — its own claim, not the hourly one below.
+        const { onStaffAlertDeliveryFailed } = await import("@/lib/alldog/staff-alert");
+        const handled = await onStaffAlertDeliveryFailed(
+          { wamid: s.id, businessId, context: existing.context, toPhone: existing.toPhone },
+          err
+        ).catch(() => false);
+        if (handled) continue;
         await alertDeliveryFailure(
           { wamid: s.id, businessId, context: existing.context, templateName: existing.templateName, toPhone: existing.toPhone },
           err

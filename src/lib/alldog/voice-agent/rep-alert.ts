@@ -11,7 +11,6 @@
 import prisma from "@/lib/prisma";
 import { claimOnce } from "@/lib/rate-limit";
 import { toWhatsAppPhone } from "@/lib/utils";
-import { sendWithTemplateChain } from "@/lib/whatsapp-template-chain";
 import { voiceAgentSettings } from "@/lib/alldog/config";
 import { appUrl } from "@/lib/alldog/leads";
 
@@ -76,21 +75,34 @@ async function whatsapp(a: RepAlert, t: ReturnType<typeof repAlertText>): Promis
   const to = salesRepPhone ? toWhatsAppPhone(salesRepPhone) : null;
   if (!to) return;
   const url = a.leadId ? `${appUrl()}/leads?lead=${a.leadId}` : `${appUrl()}/leads`;
-  const result = await sendWithTemplateChain({
+  const voiceStep = { name: "petra_voice_call_alert", params: [t.who, voiceCallSubject(a), a.dueLabel ?? "בהקדם", url] };
+  const { sendStaffAlert, leadAlertFields, isStaffAlertFallbackOn } = await import("@/lib/alldog/staff-alert");
+  const { maskPhone } = await import("@/lib/whatsapp-failure");
+  const extra = isStaffAlertFallbackOn() ? await leadAlertFields(a.businessId, a.leadId) : { problem: null, area: null, stage: null };
+  const result = await sendStaffAlert({
+    businessId: a.businessId,
     to,
-    // The voice-call template first (its own UTILITY wording — petra_alldog_owner_alert was frequency-capped
-    // by Meta, 131049); until Meta approves it the chain skips it. Then AllDog's alert template and the
-    // approved "new lead" templates ([name, phone, service]).
-    steps: [
-      { name: "petra_voice_call_alert", params: [t.who, voiceCallSubject(a), a.dueLabel ?? "בהקדם", url] },
+    context: REP_ALERT_CONTEXT,
+    alertKey: `${a.kind}:${a.conversationId}`,
+    fields: { type: t.title, name: a.displayName, phone: a.phone ?? "מספר חסוי", problem: voiceCallSubject(a), area: extra.area, stage: extra.stage },
+    sourceLabel: a.urgent ? "שיחה דחופה" : "שיחה",
+    content: {
+      title: t.title,
+      who: t.who,
+      maskedWho: a.phone ? `${a.displayName === a.phone ? "" : `${a.displayName} · `}${maskPhone(a.phone)}` : t.who,
+      details: t.details,
+      url,
+    },
+    // Flag on: the voice-call template first (approved, UTILITY), then the staff chain
+    // (petra_alldog_owner_alert is frequency-capped by Meta, 131049 — not used).
+    leadingSteps: [voiceStep],
+    // Flag off → the chain as before.
+    legacySteps: [
+      voiceStep,
       { name: "petra_alldog_owner_alert", params: [t.title, t.who, t.details, url] },
       { name: "petra_lead_notification", params: [t.title, a.phone ?? "מספר חסוי", t.details.slice(0, 200)] },
       { name: "petra_biz_lead_alert", params: [t.title, a.phone ?? "מספר חסוי", t.details.slice(0, 200)] },
     ],
-    fallbackBody: `${t.title}\n${t.who}\n${t.details}\n${url}`,
-    businessId: a.businessId,
-    context: REP_ALERT_CONTEXT,
-    templateOnly: true,
   });
   if (!result.success) console.error(`[alldog-voice rep-alert] WhatsApp to the rep not sent — ${result.error ?? "unknown"}`);
 }
