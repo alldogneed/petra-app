@@ -752,7 +752,7 @@ function TimelineView({
   scrollTo: TimelineScrollRequest;
   /** Narrow columns + thin rows — many days and rooms on one screen. */
   compact?: boolean;
-  /** Normalised search query (normSearch) — only rows with a matching stay are shown. */
+  /** Normalised search query (normSearch) — only rooms with a matching stay are shown; the other stays of those rooms stay visible (dimmed) so overlaps show. */
   search?: string;
   onOpenStay?: (stay: BoardingStay) => void;
   /** Bars can be dragged to another room / other dates (BOARDING_MANAGE). */
@@ -937,11 +937,12 @@ function TimelineView({
         const { start, end } = spanOf(s);
         return start < numDays && end > 0;
       })
-      .filter((s) => !search || stayMatchesSearch(s, search))
       .forEach((s) => {
         const key = s.room?.id || "unassigned";
-        if (map[key]) map[key].push(s);
-        else map["unassigned"].push(s);
+        // Unassigned row: matches only. Room rows keep every stay, so a search still shows
+        // who else is in the matched room (overlap) — non-matches are dimmed in renderBars.
+        if (map[key] && key !== "unassigned") map[key].push(s);
+        else if (!search || stayMatchesSearch(s, search)) map["unassigned"].push(s);
       });
 
     return map;
@@ -958,8 +959,11 @@ function TimelineView({
   const lanesOf = (key: string) => laneMap[key]?.lanes ?? 0;
   const laneIndex = (key: string, stayId: string) => laneMap[key]?.laneOf.get(stayId) ?? 0;
 
+  // Search: rooms with a matching stay (in the visible window) or a matching room name.
   const visibleRooms = search
-    ? rooms.filter((r) => (roomStaysMap[r.id] || []).length > 0 || normSearch(r.name).includes(search))
+    ? rooms.filter((r) =>
+        normSearch(r.name).includes(search) ||
+        (roomStaysMap[r.id] || []).some((s) => stayMatchesSearch(s, search)))
     : rooms;
 
   function getBarPosition(stay: BoardingStay) {
@@ -1197,6 +1201,9 @@ function TimelineView({
       const range = `${formatDate(stay.checkIn)}${stay.checkOut ? ` → ${formatDate(stay.checkOut)}` : ""}`;
       const draggable = canDrag && isStayDraggable(stay.status);
       const isDragged = drag?.stayId === stay.id;
+      // Search: the match is outlined, the other stays of the room stay visible but dimmed.
+      const searchHit = !!search && stayMatchesSearch(stay, search);
+      const searchDim = !!search && !searchHit;
       return (
         <button
           type="button"
@@ -1214,6 +1221,8 @@ function TimelineView({
             tentative ? "text-amber-950 border border-dashed border-amber-600" : "text-white",
             draggable ? "cursor-grab select-none" : "cursor-pointer",
             isDragged && "opacity-40 ring-2 ring-brand-400",
+            !isDragged && searchHit && "ring-2 ring-offset-1 ring-brand-500 z-[1]",
+            !isDragged && searchDim && "opacity-50",
           )}
           style={{
             left: pos.left,
