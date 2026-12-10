@@ -87,6 +87,15 @@ export async function exchangeCalendarCode(code: string): Promise<{
  * Refresh access token using stored refresh token.
  * Updates the DB record automatically.
  */
+/**
+ * Metadata of the last token refresh per user (never the token itself) — read by the
+ * Google Contacts diagnostics when Google rejects a freshly refreshed token.
+ */
+const lastRefreshMeta = new Map<string, string>();
+export function lastTokenRefreshMeta(userId: string): string | null {
+  return lastRefreshMeta.get(userId) ?? null;
+}
+
 export async function refreshAccessToken(userId: string): Promise<string> {
   const user = await prisma.platformUser.findUnique({
     where: { id: userId },
@@ -133,6 +142,14 @@ export async function refreshAccessToken(userId: string): Promise<string> {
   const data = await res.json();
   const newAccessToken: string = data.access_token;
   const expiresAt = new Date(Date.now() + data.expires_in * 1000);
+  {
+    const scopes = String(data.scope ?? "").split(" ").filter(Boolean)
+      .map((x: string) => x.replace("https://www.googleapis.com/auth/", "")).join(",");
+    const tok = typeof newAccessToken === "string" ? newAccessToken : "";
+    lastRefreshMeta.set(userId,
+      `refreshed scopes=[${scopes}] type=${data.token_type ?? "?"} expires_in=${data.expires_in ?? "?"} ` +
+      `len=${tok.length} ya29=${tok.startsWith("ya29.")} ws=${/\s/.test(tok)} idToken=${!!data.id_token}`);
+  }
 
   await prisma.platformUser.update({
     where: { id: userId },

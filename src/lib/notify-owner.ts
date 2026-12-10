@@ -594,3 +594,44 @@ export async function notifyOwnerAllDog(p: { title: string; lines: string[]; url
     sendOwnerEmail(`🐶 AllDog: ${oneLine(p.title)}`, emailHtml),
   ]);
 }
+
+// ── Google Contacts sync failing ─────────────────────────────────────────────
+
+/**
+ * The hourly Google Contacts safety net keeps failing for a business (rule #42) and
+ * leads are waiting — email the platform owner (no WhatsApp template needed), at most
+ * once a day per business. Never throws.
+ */
+export async function notifyOwnerGoogleContactsFailing(p: {
+  businessId: string;
+  businessName: string;
+  reason: string;
+  pending: number;
+  oldestPendingAt: Date;
+}): Promise<void> {
+  try {
+    const { claimOnce } = await import("./rate-limit");
+    if (!(await claimOnce(`gcontacts-failing:${p.businessId}`, 24 * 60 * 60))) return;
+    const since = p.oldestPendingAt.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem" });
+    const why = p.reason === "not_connected"
+      ? "אין לבעלים חיבור גוגל תקין (החיבור נותק או שההרשאה בוטלה)."
+      : "גוגל דוחה את טוקן החיבור (שגיאה 401/403).";
+    const subject = `🔴 Petra: סנכרון אנשי קשר לגוגל נכשל — ${p.businessName}`;
+    const html = `
+      <div style="font-family: Arial, sans-serif; direction: rtl; text-align: right; max-width: 560px; margin: 0 auto;">
+        <h2 style="color: #dc2626;">⚠️ סנכרון אנשי קשר לגוגל נכשל</h2>
+        <p>היי ${OWNER_NAME}, הסנכרון השעתי של לידים לאנשי הקשר בגוגל נכשל בעסק <b>${escapeHtml(p.businessName)}</b>.</p>
+        <p style="background:#fef2f2; border:1px solid #fecaca; padding:12px; border-radius:8px;">
+          <b>סיבה:</b> ${escapeHtml(why)}<br/>
+          <b>לידים ממתינים (30 יום):</b> ${p.pending}<br/>
+          <b>הליד הממתין הוותיק ביותר:</b> ${escapeHtml(since)}
+        </p>
+        <p><b>תיקון:</b> הבעלים מנתק ומחבר מחדש את גוגל בהגדרות ← אינטגרציות ומפעיל שוב את "סנכרון אנשי קשר". הלידים הממתינים ייכנסו לבד בריצה הבאה.</p>
+        <p><a href="https://petra-app.com/owner/tenants/${encodeURIComponent(p.businessId)}">פתיחת העסק בפאנל</a></p>
+        <p style="color:#64748b; font-size:13px;">התראה זו נשלחת לכל היותר פעם ביום לכל עסק.</p>
+      </div>`;
+    await sendOwnerEmail(subject, html);
+  } catch (err) {
+    console.error("[notify-owner] Failed to send Google Contacts alert:", err);
+  }
+}

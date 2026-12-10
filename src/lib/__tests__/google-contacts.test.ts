@@ -25,6 +25,7 @@ jest.mock("../prisma", () => ({
 
 jest.mock("../google-calendar", () => ({
   refreshAccessToken: jest.fn().mockResolvedValue("access-token"),
+  lastTokenRefreshMeta: jest.fn().mockReturnValue(null),
 }));
 
 import {
