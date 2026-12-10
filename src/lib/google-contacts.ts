@@ -12,7 +12,7 @@
  */
 
 import { prisma } from "./prisma";
-import { refreshAccessToken } from "./google-calendar";
+import { refreshAccessToken, lastTokenRefreshMeta } from "./google-calendar";
 
 const PEOPLE_API_BASE = "https://people.googleapis.com/v1";
 const GOOGLE_TOKEN_INFO_URL = "https://oauth2.googleapis.com/tokeninfo";
@@ -93,6 +93,9 @@ async function tokenDiagnostics(accessToken: string): Promise<string> {
   }
 }
 
+/** The owner whose token getOwnerAccessToken returned last (per business) — diagnostics only. */
+const lastTokenOwner = new Map<string, string>();
+
 async function getOwnerAccessToken(businessId: string): Promise<string | null> {
   const owners = await prisma.businessUser.findMany({
     where: {
@@ -107,7 +110,9 @@ async function getOwnerAccessToken(businessId: string): Promise<string | null> {
 
   for (const owner of owners) {
     try {
-      return await refreshAccessToken(owner.userId);
+      const token = await refreshAccessToken(owner.userId);
+      lastTokenOwner.set(businessId, owner.userId);
+      return token;
     } catch {
       // Try the next connected owner.
     }
@@ -292,7 +297,21 @@ export async function syncPendingLeadsToGoogleContacts(
   });
   if (!res.ok) {
     console.error(`[GoogleContacts] batchCreateContacts failed (${res.status}) ${await googleErrorText(res)}`);
-    if (res.status === 401 || res.status === 403) console.error(`[GoogleContacts] token diagnostics: ${await tokenDiagnostics(accessToken)}`);
+    if (res.status === 401 || res.status === 403) {
+      // Metadata only (never the token / an email); diagnostics must never change the result.
+      try {
+        const ownerId = lastTokenOwner.get(businessId);
+        const refreshMeta = ownerId ? lastTokenRefreshMeta(ownerId) : null;
+        console.error(
+          `[GoogleContacts] token diagnostics (business ${businessId}): ${await tokenDiagnostics(accessToken)} · ` +
+          `sentLen=${accessToken.length} ya29=${accessToken.startsWith("ya29.")} · ` +
+          `${refreshMeta ?? "token came from the cache (no refresh in this instance)"} · ` +
+          `www-authenticate=${(res.headers?.get("www-authenticate") ?? "").slice(0, 200)}`,
+        );
+      } catch {
+        /* diagnostics only */
+      }
+    }
     return { ok: false, reason: "google_error" };
   }
 
