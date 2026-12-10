@@ -52,7 +52,7 @@ describe("3. emoji: one per conversation on top of the opening", () => {
   it("kept when the conversation has almost none, dropped after two", () => {
     expect(practicalStyle("רשמתי 🙂 באיזו עיר?", { priorBotTexts: ["היי 🙂"] })).toBe("רשמתי 🙂 באיזו עיר?");
     expect(practicalStyle("רשמתי 🙂 באיזו עיר? 🐶", { priorBotTexts: ["היי 🙂"] })).toBe("רשמתי 🙂 באיזו עיר?");
-    expect(practicalStyle("רשמתי 🙂 באיזו עיר?", { priorBotTexts: ["היי 🙂", "נעים מאוד 🐶"] })).toBe("רשמתי באיזו עיר?");
+    expect(practicalStyle("רשמתי 🙂 באיזו עיר?", { priorBotTexts: ["היי 🙂", "נעים מאוד 🐶"] })).toBe("רשמתי, באיזו עיר?");
   });
 });
 

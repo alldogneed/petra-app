@@ -244,10 +244,19 @@ const NEXT_QUESTIONS: Record<BotLang, Record<MissingDetail, string>> = {
 };
 
 /** The question for the first missing basic, in order problem → dog name → city → breed + age. null = nothing missing. */
-export function nextQuestionFor(lang: BotLang, missing: MissingDetail[]): string | null {
+export function nextQuestionFor(lang: BotLang, missing: MissingDetail[], opts: { female?: boolean } = {}): string | null {
   const order: MissingDetail[] = ["problem", "dog_name", "city", "breed_age"];
   const first = order.find((m) => missing.includes(m));
-  return first ? NEXT_QUESTIONS[lang][first] : null;
+  if (!first) return null;
+  const q = NEXT_QUESTIONS[lang][first];
+  // 3939, 7/12: the customer wrote "כלבה" and was asked "איך קוראים לכלב?".
+  return lang === "he" && opts.female ? q.replace(/לכלב\?/u, "לכלבה?").replace(/אצל הכלב\?/u, "אצל הכלבה?").replace("הוא, ובן כמה", "היא, ובת כמה") : q;
+}
+
+/** The customer talks about a female dog ("הכלבה שלי", "גורה", "כלבת בורדר") and never about a male one. Pure. */
+export function speaksOfFemaleDog(userTexts: string[]): boolean {
+  const all = userTexts.join("\n");
+  return /(?<![\p{L}])(?:ה|ל|ש|ו)?(?:כלבה|כלבת|גורה|גורת)(?![\p{L}])/u.test(all) && !/(?<![\p{L}])(?:ה|ל|ש|ו)?(?:כלב|גור)\s+(?:שלי|שלנו)/u.test(all);
 }
 
 /** What is still missing, from what the conversation / lead already has. Pure. */

@@ -976,7 +976,8 @@ export const PRICE_REPEAT_LINE = "המחירים שכתבתי למעלה בתו�
 
 // ─── Item 38 (Or, 26/10): a price question always gets a number ───────────────────────
 
-const PRICE_QUESTION_RE = /כמה\s+(?:זה\s+|זה\s+הכל\s+|הכל\s+|בערך\s+)?(?:עולה|עולים|יעלה|תעלה|יעלו|עלה)|(?<![\p{L}])(?:ה|ו|ב|ל)?(?:מחיר|מחירים|מחירון|עלות|עלויות|תמחור)(?![\p{L}])|price|cost|how\s+much|fees?|rates?|prix|tarif|combien|co[uû]te?|цен|стоим|сколько|سعر|أسعار|اسعار|تكلفة|بكم/iu;
+// 3939, 7/12: "לעלות על רהיטים" (to climb) read as "עלות" → an unasked price. "לעלות" counts only after "כמה".
+const PRICE_QUESTION_RE = /כמה\s+(?:זה\s+|זה\s+הכל\s+|הכל\s+|בערך\s+)?(?:עולה|עולים|יעלה|תעלה|יעלו|עלה)|כמה\s+(?:\S+\s+){0,3}לעלות|(?<![\p{L}])(?:(?:ה|ו|ב|ל)?(?:מחיר|מחירים|מחירון|תמחור)|(?:ה|ו|ב)?(?:עלות|עלויות))(?![\p{L}])|price|cost|how\s+much|fees?|rates?|prix|tarif|combien|co[uû]te?|цен|стоим|сколько|سعر|أسعار|اسعار|تكلفة|بكم/iu;
 
 /** The customer asked what it costs ("כמה זה עולה", "פרטים ועלויות", "מה המחיר"). Pure. */
 export function asksPrice(text: string): boolean {

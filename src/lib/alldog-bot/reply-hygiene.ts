@@ -141,7 +141,10 @@ export function practicalStyle(text: string, opts: { safety?: boolean; priorBotT
         })
         .filter((s): s is string => !!s)
         .join(" ")
-        .replace(EMOJI_RE, (m) => (emojiLeft-- > 0 ? m : ""))
+        // A dropped emoji that stood between two clauses leaves a comma ("רשמתי הכל 🙏 אני דואג" → "רשמתי הכל, אני דואג").
+        .replace(EMOJI_RE, (m, at: number, whole: string) =>
+          emojiLeft-- > 0 ? m : /[\p{L}\p{N}]$/u.test(whole.slice(0, at).trimEnd()) && /^\s*[\p{L}\p{N}]/u.test(whole.slice(at + m.length)) ? "," : ""
+        )
         .replace(/\s{2,}/g, " ")
         .trim();
       return kept || null;

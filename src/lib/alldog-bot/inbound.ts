@@ -132,6 +132,7 @@ import {
   closingIn,
   detectLanguage,
   ensureEndsWithQuestion,
+  speaksOfFemaleDog,
   FALLBACK,
   GREETING,
   languageFact,
@@ -1540,7 +1541,7 @@ async function nextMissingQuestion(
   // Never a question the bot asked in its last two messages (the customer may still be answering it).
   const recent = priorBotTexts.slice(-2).join("\n");
   for (let i = 0; i < missing.length; i++) {
-    const q = nextQuestionFor(lang, missing.slice(i));
+    const q = nextQuestionFor(lang, missing.slice(i), { female: speaksOfFemaleDog(userWords) });
     if (q && !recent.includes(q)) return q;
   }
   return null;
