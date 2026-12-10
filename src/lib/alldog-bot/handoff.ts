@@ -149,15 +149,13 @@ export const CLOSED_NOTE =
  * that promise a callback (or ask something) are dropped, the fixed closing is appended.
  */
 export function withClosing(modelText: string, closing: string): string {
-  if (isClosingText(modelText)) {
-    if (modelText.includes(TRANSITION_MARKER) || !closing.includes(TRANSITION_MARKER)) return modelText;
-    // Item 42 (Mika, 30/10: "…עם שני הדברים אני מעביר את כל הפרטים"): the model's answer stays its own
-    // paragraph; the transition goes right before the closing sentence, never glued to the answer.
-    const at = modelText.search(/(?:מעולה,\s*)?רשמתי הכל|קיבלנו הכל/u);
-    const answer = at > 0 ? modelText.slice(0, at).trim() : "";
-    const closingPart = at > 0 ? modelText.slice(at).trim() : modelText.trim();
-    return [answer, `${TRANSITION_LINE} ${closingPart.replace(/^מעולה,\s*/u, "")}`].filter(Boolean).join("\n\n");
-  }
+  // 0879 / 2825 / 2744, 9/12: the model wrote the closing itself — copied from the history without the
+  // callback time and with its emoji stripped ("רשמתי הכל אני דואג שנציגת AllDog תחזור בטלפון.") — and
+  // that text went out instead of the fixed one, after a paraphrase of the transition. The closing the
+  // customer gets is always the fixed text: the model's own closing sentence is cut off here and its
+  // transition / callback lines are dropped below.
+  const at = modelText.search(/(?:מעולה,\s*)?רשמתי הכל|קיבלנו הכל/u);
+  if (at >= 0) modelText = modelText.slice(0, at);
   const keep = modelText
     .split(/\n+/)
     .map((l) => l.trim())
