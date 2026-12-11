@@ -148,7 +148,7 @@ export async function refreshAccessToken(userId: string): Promise<string> {
     const tok = typeof newAccessToken === "string" ? newAccessToken : "";
     lastRefreshMeta.set(userId,
       `refreshed scopes=[${scopes}] type=${data.token_type ?? "?"} expires_in=${data.expires_in ?? "?"} ` +
-      `len=${tok.length} ya29=${tok.startsWith("ya29.")} ws=${/\s/.test(tok)} idToken=${!!data.id_token}`);
+      `len=${tok.length} ya29=${tok.startsWith("ya29.")} ws=${/\s/.test(tok)} idToken=${!!data.id_token} newRefresh=${!!data.refresh_token}`);
   }
 
   await prisma.platformUser.update({
@@ -156,6 +156,10 @@ export async function refreshAccessToken(userId: string): Promise<string> {
     data: {
       gcalAccessToken: encryptToken(newAccessToken),
       gcalTokenExpiresAt: expiresAt,
+      // OAuth: a refresh response may carry a new refresh token — it replaces the old one.
+      ...(typeof data.refresh_token === "string" && data.refresh_token
+        ? { gcalRefreshToken: encryptToken(data.refresh_token) }
+        : {}),
     },
   });
 
