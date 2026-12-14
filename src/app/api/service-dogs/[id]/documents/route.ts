@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { put, head } from "@vercel/blob";
 import { ownBlobPath, MAX_FILE_SIZE as DIRECT_MAX } from "@/lib/blob-direct-upload";
 import { requireBusinessAuth, isGuardError } from "@/lib/auth-guards";
+import { isValidDogDocType } from "@/lib/service-dog-doc-types";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_EXTENSIONS = new Set(["pdf", "jpg", "jpeg", "png", "gif", "webp", "doc", "docx", "xls", "xlsx", "csv", "txt"]);
@@ -37,8 +38,7 @@ export async function POST(
     const name = ((formData.get("name") as string | null)?.trim() || "").replace(/[<>"'&]/g, "").slice(0, 255);
     const rawDocType = (formData.get("docType") as string | null) || "OTHER";
     // Validate docType against allowlist to prevent arbitrary strings in DB
-    const VALID_DOC_TYPES = ["MEDICAL", "TRAINING", "LEGAL", "INSURANCE", "ID", "OTHER"];
-    const docType = VALID_DOC_TYPES.includes(rawDocType) ? rawDocType : "OTHER";
+    const docType = isValidDogDocType(rawDocType) ? rawDocType : "OTHER";
 
     if (!file) return NextResponse.json({ error: "לא נבחר קובץ" }, { status: 400 });
     if (!name) return NextResponse.json({ error: "שם המסמך חסר" }, { status: 400 });
@@ -127,10 +127,9 @@ export async function PATCH(
     }
 
     // Same allowlist as upload — TRAINING_CERT belongs to the tests tab and is not offered here
-    const VALID_DOC_TYPES = ["HEALTH_CERT", "ANTIBODIES", "LICENSE", "VACCINATION", "VET_REPORT", "PURCHASE_INVOICE", "VISIT_INVOICE", "MEDICAL", "TRAINING", "LEGAL", "INSURANCE", "ID", "OTHER"];
     let docType: string | undefined;
     if (typeRaw !== undefined) {
-      if (typeof typeRaw !== "string" || !VALID_DOC_TYPES.includes(typeRaw)) {
+      if (!isValidDogDocType(typeRaw)) {
         return NextResponse.json({ error: "סוג מסמך לא תקין" }, { status: 400 });
       }
       docType = typeRaw;
@@ -167,15 +166,15 @@ export async function PATCH(
   }
 }
 
-const VALID_DOC_TYPES_DIRECT = ["MEDICAL", "TRAINING", "LEGAL", "INSURANCE", "ID", "OTHER"];
-
 async function recordDirectUpload(request: NextRequest, dogId: string, businessId: string) {
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return NextResponse.json({ error: "בקשה לא תקינה" }, { status: 400 }); }
 
   const name = (typeof body.name === "string" ? body.name.trim() : "").replace(/[<>"'&]/g, "").slice(0, 255);
   if (!name) return NextResponse.json({ error: "שם המסמך חסר" }, { status: 400 });
-  const docType = typeof body.docType === "string" && VALID_DOC_TYPES_DIRECT.includes(body.docType) ? body.docType : "OTHER";
+  // One list for every path (the old direct-upload list lacked the documents tab's own types —
+  // "אישור בריאות", "נוגדנים"… were saved as "אחר").
+  const docType = isValidDogDocType(body.docType) ? body.docType : "OTHER";
   const url = typeof body.url === "string" ? body.url : "";
   if (!ownBlobPath(url, `service-dogs/${dogId}/`)) return NextResponse.json({ error: "קובץ לא תקין" }, { status: 400 });
 

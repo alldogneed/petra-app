@@ -95,6 +95,7 @@ import { TierGate } from "@/components/paywall/TierGate";
 import { PetraLoader } from "@/components/ui/PetraLoader";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { WeightSection } from "@/components/pets/WeightSection";
+import { DOG_DOC_TYPES, CERT_DOC_TYPES, belongsToDocumentsTab } from "@/lib/service-dog-doc-types";
 
 // ─── Types ───
 
@@ -3161,16 +3162,7 @@ interface DogDocument {
   isFile?: boolean;
 }
 
-const DOG_DOC_TYPES = [
-  { id: "HEALTH_CERT", label: "אישור בריאות" },
-  { id: "ANTIBODIES", label: "נוגדנים" },
-  { id: "LICENSE", label: "רישיון" },
-  { id: "VACCINATION", label: "תעודת חיסונים" },
-  { id: "VET_REPORT", label: "דוח וטרינר" },
-  { id: "PURCHASE_INVOICE", label: "חשבונית רכש" },
-  { id: "VISIT_INVOICE", label: "חשבונית ביקור" },
-  { id: "OTHER", label: "אחר" },
-];
+type DocTypeOption = { readonly id: string; readonly label: string };
 const DOG_DOC_TYPE_MAP = Object.fromEntries(DOG_DOC_TYPES.map((d) => [d.id, d.label]));
 
 function DocumentsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string }) {
@@ -3178,9 +3170,9 @@ function DocumentsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string }) 
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [editingDoc, setEditingDoc] = useState<DogDocument | null>(null);
 
-  // Exclude training-test file attachments — they belong only in the tests tab
-  const documents: DogDocument[] = (Array.isArray(dog.documents) ? (dog.documents as DogDocument[]) : [])
-    .filter((d) => d.docType !== "TRAINING_CERT");
+  // Exclude training-test attachments (tests tab) and certificate files (certification tab)
+  const allDocuments: DogDocument[] = Array.isArray(dog.documents) ? (dog.documents as DogDocument[]) : [];
+  const documents = allDocuments.filter((d) => belongsToDocumentsTab(d.docType));
 
   const deleteMutation = useMutation({
     mutationFn: (docs: DogDocument[]) =>
@@ -3201,7 +3193,8 @@ function DocumentsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string }) 
 
   const deleteDoc = (docId: string) => {
     if (!confirm("למחוק את המסמך?")) return;
-    deleteMutation.mutate(documents.filter((d) => d.id !== docId));
+    // Keep the files of the other tabs — only this one document goes
+    deleteMutation.mutate(allDocuments.filter((d) => d.id !== docId));
   };
 
   return (
@@ -3355,16 +3348,17 @@ function DocumentsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string }) 
 // ─── Edit Dog Document (name + type) ───
 
 function EditDogDocModal({
-  dogId, doc, onClose, onSaved,
+  dogId, doc, onClose, onSaved, types = DOG_DOC_TYPES,
 }: {
   dogId: string;
   doc: DogDocument;
   onClose: () => void;
   onSaved: () => void;
+  types?: readonly DocTypeOption[];
 }) {
   const [name, setName] = useState(doc.name);
-  // Unknown legacy types are shown as "אחר" until the user picks one
-  const [docType, setDocType] = useState(DOG_DOC_TYPES.some((d) => d.id === doc.docType) ? doc.docType : "OTHER");
+  // Unknown legacy types are shown as the list's last option ("אחר") until the user picks one
+  const [docType, setDocType] = useState(types.some((d) => d.id === doc.docType) ? doc.docType : types[types.length - 1].id);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -3400,7 +3394,7 @@ function EditDogDocModal({
           <div>
             <label className="label text-xs">סוג מסמך</label>
             <select className="input w-full" value={docType} onChange={(e) => setDocType(e.target.value)}>
-              {DOG_DOC_TYPES.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+              {types.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
             </select>
           </div>
           {doc.fileName && <p className="text-xs text-petra-muted">קובץ: {doc.fileName} — הקובץ עצמו לא משתנה</p>}
@@ -3423,14 +3417,17 @@ function EditDogDocModal({
 // ─── Upload Dog Document Modal ───
 
 function UploadDogDocModal({
-  dogId, onSuccess, onClose,
+  dogId, onSuccess, onClose, types = DOG_DOC_TYPES, defaultType = "OTHER", title = "העלאת מסמך",
 }: {
   dogId: string;
   onSuccess: () => void;
   onClose: () => void;
+  types?: readonly DocTypeOption[];
+  defaultType?: string;
+  title?: string;
 }) {
   const [name, setName] = useState("");
-  const [docType, setDocType] = useState("OTHER");
+  const [docType, setDocType] = useState(defaultType);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -3472,7 +3469,7 @@ function UploadDogDocModal({
       <div className="modal-backdrop" />
       <div className="modal-content max-w-md mx-4 p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-lg font-bold">העלאת מסמך</h2>
+          <h2 className="text-lg font-bold">{title}</h2>
           <button onClick={onClose} className="btn-ghost p-1"><X className="w-5 h-5" /></button>
         </div>
         <div className="space-y-3">
@@ -3483,7 +3480,7 @@ function UploadDogDocModal({
           <div>
             <label className="label">סוג מסמך</label>
             <select value={docType} onChange={(e) => setDocType(e.target.value)} className="input w-full">
-              {DOG_DOC_TYPES.map((d) => (
+              {types.map((d) => (
                 <option key={d.id} value={d.id}>{d.label}</option>
               ))}
             </select>
@@ -3879,6 +3876,150 @@ function IDCardTab({ dog, dogId, allowManualCert, trackHours }: { dog: ServiceDo
           </div>
         </div>
       )}
+
+      <CertFilesSection dog={dog} dogId={dogId} />
+    </div>
+  );
+}
+
+// ─── Certification tab files: template + certificate (סימבה 14/12/2026) ───
+// Same storage and actions as the documents tab (view / download / edit / delete), but only
+// the CERT_DOC_TYPES — they are not listed in the documents tab.
+
+function CertFilesSection({ dog, dogId }: { dog: ServiceDogDetail; dogId: string }) {
+  const queryClient = useQueryClient();
+  const [uploadType, setUploadType] = useState<string | null>(null);
+  const [editingDoc, setEditingDoc] = useState<DogDocument | null>(null);
+  const [deletingDoc, setDeletingDoc] = useState<DogDocument | null>(null);
+
+  const allDocuments: DogDocument[] = Array.isArray(dog.documents) ? (dog.documents as DogDocument[]) : [];
+
+  const deleteMutation = useMutation({
+    mutationFn: (docs: DogDocument[]) =>
+      fetch(`/api/service-dogs/${dogId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ documents: docs }),
+      }).then((r) => {
+        if (!r.ok) throw new Error("Failed");
+        return r.json();
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["service-dog-detail", dogId] });
+      setDeletingDoc(null);
+      toast.success("הקובץ נמחק");
+    },
+    onError: () => toast.error("שגיאה במחיקת הקובץ"),
+  });
+
+  return (
+    <div className="card p-5">
+      <h3 className="font-semibold flex items-center gap-2 mb-4">
+        <FileText className="w-4 h-4 text-brand-500" />
+        קבצי תעודה
+      </h3>
+      <div className="space-y-5">
+        {CERT_DOC_TYPES.map((dt) => {
+          const docs = allDocuments.filter((d) => d.docType === dt.id);
+          return (
+            <div key={dt.id}>
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-xs font-semibold text-petra-muted">{dt.label} ({docs.length})</p>
+                <button
+                  onClick={() => setUploadType(dt.id)}
+                  className="btn-secondary flex items-center gap-1.5 text-xs py-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {`העלה ${dt.label}`}
+                </button>
+              </div>
+              {docs.length === 0 ? (
+                <p className="text-xs text-petra-muted py-2">אין קבצים עדיין</p>
+              ) : (
+                <div className="space-y-2">
+                  {docs.map((doc) => (
+                    <div key={doc.id} className="flex items-center justify-between p-3 rounded-xl border bg-slate-50/50">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-brand-50 flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4 text-brand-500" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium truncate">{doc.name}</p>
+                          <p className="text-xs text-petra-muted truncate">
+                            {doc.fileName && `${doc.fileName} · `}
+                            {doc.uploadedAt && formatDate(doc.uploadedAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {doc.url && (
+                          <>
+                            <a href={doc.url} target="_blank" rel="noreferrer"
+                              className="w-8 h-8 rounded flex items-center justify-center hover:bg-brand-50 transition-colors" title="הצג">
+                              <ExternalLink className="w-4 h-4 text-brand-500" />
+                            </a>
+                            <a href={doc.url} download={doc.fileName || doc.name}
+                              className="w-8 h-8 rounded flex items-center justify-center hover:bg-brand-50 transition-colors" title="הורד">
+                              <Download className="w-4 h-4 text-brand-500" />
+                            </a>
+                          </>
+                        )}
+                        <button onClick={() => setEditingDoc(doc)}
+                          className="w-8 h-8 rounded flex items-center justify-center hover:bg-slate-100 transition-colors" title="ערוך שם וסוג">
+                          <Pencil className="w-4 h-4 text-petra-muted" />
+                        </button>
+                        <button onClick={() => setDeletingDoc(doc)}
+                          className="w-8 h-8 rounded flex items-center justify-center hover:bg-red-100 transition-colors" title="מחק">
+                          <Trash2 className="w-4 h-4 text-red-500" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {uploadType && (
+        <UploadDogDocModal
+          dogId={dogId}
+          types={CERT_DOC_TYPES}
+          defaultType={uploadType}
+          title="העלאת קובץ תעודה"
+          onSuccess={() => {
+            queryClient.invalidateQueries({ queryKey: ["service-dog-detail", dogId] });
+            setUploadType(null);
+            toast.success("הקובץ הועלה בהצלחה");
+          }}
+          onClose={() => setUploadType(null)}
+        />
+      )}
+
+      {editingDoc && (
+        <EditDogDocModal
+          dogId={dogId}
+          doc={editingDoc}
+          types={CERT_DOC_TYPES}
+          onClose={() => setEditingDoc(null)}
+          onSaved={() => {
+            queryClient.invalidateQueries({ queryKey: ["service-dog-detail", dogId] });
+            setEditingDoc(null);
+            toast.success("הקובץ עודכן");
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={!!deletingDoc}
+        title="למחוק את הקובץ?"
+        description={deletingDoc ? `"${deletingDoc.name}" יימחק מתיק הכלב.` : ""}
+        confirmLabel="מחק"
+        loading={deleteMutation.isPending}
+        onConfirm={() => deletingDoc && deleteMutation.mutate(allDocuments.filter((d) => d.id !== deletingDoc.id))}
+        onCancel={() => setDeletingDoc(null)}
+      />
     </div>
   );
 }
@@ -7182,6 +7323,11 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
         </table>
       </div>
 
+      {/* ── Archived adult years (סימבה 2/12/2026) — above the puppy archive, 14/12 ── */}
+      {!effectiveIsPuppy && (vaccinePlan?.adultsHistory?.length ?? 0) > 0 && (
+        <AdultYearsArchive years={vaccinePlan!.adultsHistory!} />
+      )}
+
       {/* ── Historical Puppy Plan (shown below when dog has both plans) ── */}
       {hasBothPlans && vaccinePlan?.puppies && (
         <div className="space-y-3 pt-2">
@@ -7255,11 +7401,6 @@ function VaccinationsTab({ dog, dogId }: { dog: ServiceDogDetail; dogId: string 
             </table>
           </div>
         </div>
-      )}
-
-      {/* ── Archived adult years (סימבה 2/12/2026) ── */}
-      {!effectiveIsPuppy && (vaccinePlan?.adultsHistory?.length ?? 0) > 0 && (
-        <AdultYearsArchive years={vaccinePlan!.adultsHistory!} />
       )}
 
       <ConfirmDialog
