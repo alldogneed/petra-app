@@ -96,7 +96,24 @@ export function lastTokenRefreshMeta(userId: string): string | null {
   return lastRefreshMeta.get(userId) ?? null;
 }
 
-export async function refreshAccessToken(userId: string): Promise<string> {
+const CONTACTS_SCOPE = "https://www.googleapis.com/auth/contacts";
+
+/**
+ * Valid Google access token for a user (cached in `gcalAccessToken` until 5 min before expiry).
+ *
+ * Calendar callers use the default. Since 8–10/12/2026 Google rejects every token minted with
+ * the (still unverified) contacts scope — and with it the calendar of the two owners who turned
+ * on Contacts sync. So when the grant includes contacts, the cached calendar token is minted
+ * again WITHOUT it (`scope` = the granted scopes minus contacts: always a subset, so Google
+ * cannot answer invalid_scope); if that second call fails, the full token is used as before.
+ *
+ * `{ forContacts: true }` (Contacts sync / scope check only) always mints a full-scope token and
+ * never caches it, so the calendar token stays contacts-free.
+ */
+export async function refreshAccessToken(
+  userId: string,
+  opts: { forContacts?: boolean } = {},
+): Promise<string> {
   const user = await prisma.platformUser.findUnique({
     where: { id: userId },
     select: {
@@ -110,8 +127,9 @@ export async function refreshAccessToken(userId: string): Promise<string> {
     throw new Error("No refresh token stored for user");
   }
 
-  // Return cached token if still valid (with 5-minute buffer)
+  // Return cached (calendar) token if still valid (with 5-minute buffer)
   if (
+    !opts.forContacts &&
     user.gcalAccessToken &&
     user.gcalTokenExpiresAt &&
     user.gcalTokenExpiresAt > new Date(Date.now() + 5 * 60 * 1000)
@@ -119,51 +137,82 @@ export async function refreshAccessToken(userId: string): Promise<string> {
     return decryptToken(user.gcalAccessToken);
   }
 
-  const clientId = process.env.GOOGLE_CLIENT_ID!;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET!;
-  const refreshToken = decryptToken(user.gcalRefreshToken);
+  let refreshToken = decryptToken(user.gcalRefreshToken);
+  let data = await requestRefresh(refreshToken);
+  if (typeof data.refresh_token === "string" && data.refresh_token) refreshToken = data.refresh_token;
+  noteRefresh(userId, data, "");
 
-  const res = await fetch(GOOGLE_TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Token refresh failed: ${err}`);
+  const granted = String(data.scope ?? "").split(" ").filter(Boolean);
+  if (!opts.forContacts && granted.includes(CONTACTS_SCOPE)) {
+    try {
+      const narrow = await requestRefresh(refreshToken, granted.filter((x) => x !== CONTACTS_SCOPE).join(" "));
+      if (typeof narrow.refresh_token === "string" && narrow.refresh_token) refreshToken = narrow.refresh_token;
+      data = { ...narrow, refresh_token: refreshToken };
+      noteRefresh(userId, narrow, "calendar-only ");
+    } catch (e) {
+      console.warn(`[GoogleCalendar] calendar-only token failed, using the full one: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
+    }
   }
 
-  const data = await res.json();
   const newAccessToken: string = data.access_token;
-  const expiresAt = new Date(Date.now() + data.expires_in * 1000);
-  {
-    const scopes = String(data.scope ?? "").split(" ").filter(Boolean)
-      .map((x: string) => x.replace("https://www.googleapis.com/auth/", "")).join(",");
-    const tok = typeof newAccessToken === "string" ? newAccessToken : "";
-    lastRefreshMeta.set(userId,
-      `refreshed scopes=[${scopes}] type=${data.token_type ?? "?"} expires_in=${data.expires_in ?? "?"} ` +
-      `len=${tok.length} ya29=${tok.startsWith("ya29.")} ws=${/\s/.test(tok)} idToken=${!!data.id_token} newRefresh=${!!data.refresh_token}`);
+  const rotated = refreshToken !== decryptToken(user.gcalRefreshToken);
+
+  if (opts.forContacts) {
+    // Never cached: the cached token is the calendar one. Keep a rotated refresh token only.
+    if (rotated) {
+      await prisma.platformUser.update({ where: { id: userId }, data: { gcalRefreshToken: encryptToken(refreshToken) } });
+    }
+    return newAccessToken;
   }
 
   await prisma.platformUser.update({
     where: { id: userId },
     data: {
       gcalAccessToken: encryptToken(newAccessToken),
-      gcalTokenExpiresAt: expiresAt,
+      gcalTokenExpiresAt: new Date(Date.now() + Number(data.expires_in ?? 3600) * 1000),
       // OAuth: a refresh response may carry a new refresh token — it replaces the old one.
-      ...(typeof data.refresh_token === "string" && data.refresh_token
-        ? { gcalRefreshToken: encryptToken(data.refresh_token) }
-        : {}),
+      ...(rotated ? { gcalRefreshToken: encryptToken(refreshToken) } : {}),
     },
   });
 
   return newAccessToken;
+}
+
+type RefreshResponse = {
+  access_token: string;
+  expires_in?: number;
+  scope?: string;
+  token_type?: string;
+  id_token?: string;
+  refresh_token?: string;
+};
+
+async function requestRefresh(refreshToken: string, scope?: string): Promise<RefreshResponse> {
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID!,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+      ...(scope ? { scope } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Token refresh failed: ${err}`);
+  }
+  return res.json();
+}
+
+function noteRefresh(userId: string, data: RefreshResponse, label: string) {
+  const scopes = String(data.scope ?? "").split(" ").filter(Boolean)
+    .map((x: string) => x.replace("https://www.googleapis.com/auth/", "")).join(",");
+  const tok = typeof data.access_token === "string" ? data.access_token : "";
+  lastRefreshMeta.set(userId,
+    `${label}refreshed scopes=[${scopes}] type=${data.token_type ?? "?"} expires_in=${data.expires_in ?? "?"} ` +
+    `len=${tok.length} ya29=${tok.startsWith("ya29.")} ws=${/\s/.test(tok)} idToken=${!!data.id_token} newRefresh=${!!data.refresh_token}`);
 }
 
 /**
