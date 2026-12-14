@@ -110,7 +110,7 @@ async function getOwnerAccessToken(businessId: string): Promise<string | null> {
 
   for (const owner of owners) {
     try {
-      const token = await refreshAccessToken(owner.userId);
+      const token = await refreshAccessToken(owner.userId, { forContacts: true });
       lastTokenOwner.set(businessId, owner.userId);
       return token;
     } catch {
@@ -127,7 +127,7 @@ async function getOwnerAccessToken(businessId: string): Promise<string | null> {
  */
 export async function userHasContactsScope(userId: string): Promise<boolean> {
   try {
-    const accessToken = await refreshAccessToken(userId);
+    const accessToken = await refreshAccessToken(userId, { forContacts: true });
     const res = await fetch(`${GOOGLE_TOKEN_INFO_URL}?access_token=${encodeURIComponent(accessToken)}`);
     if (!res.ok) return false;
     const info = (await res.json()) as { scope?: string };
