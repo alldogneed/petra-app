@@ -90,7 +90,7 @@ import {
 } from "@/lib/service-dogs";
 import { toast } from "sonner";
 import { upload as blobUpload } from "@vercel/blob/client";
-import { directUploadErrorText, fileExtension, uploadContentType, uploadFileProblem } from "@/lib/blob-direct-upload";
+import { directUploadErrorText, uploadContentType, uploadExtension, uploadFileProblem } from "@/lib/blob-direct-upload";
 import { TierGate } from "@/components/paywall/TierGate";
 import { PetraLoader } from "@/components/ui/PetraLoader";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -3440,7 +3440,7 @@ function UploadDogDocModal({
     try {
       // Straight to Blob (an API route body stops at 4.5MB on Vercel — files up to the
       // advertised 10MB used to fail with a bare "שגיאה בהעלאה"), then record it.
-      const ext = fileExtension(file.name);
+      const ext = uploadExtension(file);
       const blob = await blobUpload(`service-dogs/${dogId}/doc.${ext}`, file, {
         access: "public",
         handleUploadUrl: `/api/service-dogs/${dogId}/documents/upload-token`,

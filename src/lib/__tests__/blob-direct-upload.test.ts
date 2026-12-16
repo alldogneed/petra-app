@@ -1,4 +1,4 @@
-import { ownBlobPath, uploadFileProblem, uploadContentType, directUploadErrorText } from "../blob-direct-upload"
+import { ownBlobPath, uploadFileProblem, uploadContentType, directUploadErrorText, uploadExtension, sniffContentType } from "../blob-direct-upload"
 
 const DOG = "service-dogs/abc/"
 const OK = "https://vd0izwltrfibbypf.public.blob.vercel-storage.com/service-dogs/abc/doc-x1Y2.pdf"
@@ -35,5 +35,31 @@ describe("uploadContentType / directUploadErrorText", () => {
   it("Blob library errors become Hebrew", () => {
     expect(directUploadErrorText(new Error("Vercel Blob: Failed to retrieve the client token"))).toContain("ההעלאה נכשלה")
     expect(directUploadErrorText(new Error("כלב לא נמצא"))).toBe("כלב לא נמצא")
+  })
+})
+
+describe("files with no extension (Android pickers name a file by its title)", () => {
+  // Ticket, גבעת הכלבים, 16/12/2026: "חוזה 2027 דיגיטלי - סוג קובץ לא מורשה".
+  const contract = { name: "חוזה 2027 דיגיטלי", size: 300_000, type: "application/pdf" }
+  it("a PDF named only by its title is accepted and stored as .pdf", () => {
+    expect(uploadFileProblem(contract)).toBeNull()
+    expect(uploadExtension(contract)).toBe("pdf")
+    expect(uploadContentType(contract)).toBe("application/pdf")
+  })
+  it("the name's own extension still wins, types map to their extension", () => {
+    expect(uploadExtension({ name: "a.PDF", type: "" })).toBe("pdf")
+    expect(uploadExtension({ name: "scan", type: "image/jpeg" })).toBe("jpg")
+    expect(uploadExtension({ name: "sheet", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })).toBe("xlsx")
+  })
+  it("no extension and no allowed type is still rejected", () => {
+    expect(uploadFileProblem({ name: "חוזה", size: 10, type: "" })).toBe("סוג קובץ לא מורשה")
+    expect(uploadFileProblem({ name: "חוזה", size: 10, type: "application/octet-stream" })).toBe("סוג קובץ לא מורשה")
+    expect(uploadFileProblem({ name: "run", size: 10, type: "application/x-msdownload" })).toBe("סוג קובץ לא מורשה")
+  })
+  it("recognises PDF / JPEG / PNG by their first bytes", () => {
+    expect(sniffContentType(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]))).toBe("application/pdf")
+    expect(sniffContentType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg")
+    expect(sniffContentType(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("image/png")
+    expect(sniffContentType(new Uint8Array([0x4d, 0x5a]))).toBeUndefined()
   })
 })

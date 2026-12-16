@@ -21,12 +21,26 @@ export function isAllowedUploadExtension(ext: string): boolean {
   return (ALLOWED_FILE_EXTENSIONS as readonly string[]).includes(ext);
 }
 
+/**
+ * The extension a file is stored under: its own when it is one we accept, else derived
+ * from its type. Android pickers (Drive, WhatsApp, Samsung "My Files") often name a file
+ * by its title with no extension at all — "חוזה 2027 דיגיטלי" with type application/pdf —
+ * which was rejected as "סוג קובץ לא מורשה" (ticket, גבעת הכלבים, 16/12/2026).
+ * Returns "" when neither the name nor the type tells us an allowed type.
+ */
+export function uploadExtension(file: { name: string; type?: string }): string {
+  const own = fileExtension(file.name);
+  if (isAllowedUploadExtension(own)) return own;
+  const fromType = file.type ? MIME_EXT[file.type.toLowerCase()] : undefined;
+  return fromType ?? "";
+}
+
 /** Problem with a file before uploading, in Hebrew; null = OK. */
-export function uploadFileProblem(file: { name: string; size: number }): string | null {
+export function uploadFileProblem(file: { name: string; size: number; type?: string }): string | null {
   if (file.size > MAX_FILE_SIZE) {
     return `קובץ גדול מדי – מקסימום 10MB (קובץ זה: ${(file.size / 1024 / 1024).toFixed(1)}MB)`;
   }
-  if (!isAllowedUploadExtension(fileExtension(file.name))) return "סוג קובץ לא מורשה";
+  if (!uploadExtension(file)) return "סוג קובץ לא מורשה";
   return null;
 }
 
@@ -54,11 +68,30 @@ const EXT_MIME: Record<string, string> = {
   csv: "text/csv", txt: "text/plain", rtf: "application/rtf",
 };
 
+/** Allowed type → the extension we store it under. */
+const MIME_EXT: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(EXT_MIME).map(([ext, mime]) => [mime, ext])),
+  "image/jpeg": "jpg", "text/rtf": "rtf",
+};
+
 /** The browser's type when it is one we accept, else derived from the extension (some
  *  systems give PDFs an empty / odd type, which Blob's allowedContentTypes would reject). */
 export function uploadContentType(file: { name: string; type: string }): string | undefined {
   if (file.type && ALLOWED_MIME_TYPES.has(file.type)) return file.type;
   return EXT_MIME[fileExtension(file.name)];
+}
+
+/**
+ * The type from the file's first bytes, for a file that came with neither an extension
+ * nor a usable type (Android sometimes sends "" or application/octet-stream).
+ * Only PDF, JPEG and PNG — the formats a scanned/signed contract arrives in.
+ */
+export function sniffContentType(head: Uint8Array): string | undefined {
+  const b = head;
+  if (b.length >= 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return "application/pdf"; // %PDF
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  return undefined;
 }
 
 /** Hebrew text for a failed direct upload (the Blob client throws English messages). */
