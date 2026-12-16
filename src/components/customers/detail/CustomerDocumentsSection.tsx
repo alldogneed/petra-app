@@ -4,10 +4,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useRef } from "react";
 import { X, Upload, FileText, Trash2, Download, FolderOpen, File, FileCheck, Image as ImageIcon } from "lucide-react";
 import { toast } from "sonner";
+import { upload as blobUpload } from "@vercel/blob/client";
+import { directUploadErrorText, fileExtension, uploadContentType, uploadFileProblem } from "@/lib/blob-direct-upload";
 import { ConfirmDeleteModal } from "@/components/ui/ConfirmDeleteModal";
 import { cn } from "@/lib/utils";
 import { DOC_CATEGORY_COLORS, DOC_CATEGORY_LABELS } from "./SendContractSection";
-import { CustomerDoc, MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, compressImage, formatFileSize } from "./types";
+import { CustomerDoc, MAX_UPLOAD_MB, compressImage, formatFileSize } from "./types";
 
 export function getDocIcon(mimeType: string) {
   if (mimeType.startsWith("image/")) return ImageIcon;
@@ -58,33 +60,55 @@ export function CustomerDocumentsSection({
   });
 
   const handleUpload = async () => {
-    if (pendingFiles.length === 0) return;
+    if (pendingFiles.length === 0 || isUploading) return;
     setIsUploading(true);
-    let anyFailed = false;
-    for (const file of pendingFiles) {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("category", uploadCategory);
-      if (uploadLabel.trim()) fd.append("label", uploadLabel.trim());
-      const res = await fetch(`/api/customers/${customerId}/documents`, {
-        method: "POST",
-        body: fd,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: "שגיאה בהעלאת קובץ" }));
-        toast.error(err.error || "שגיאה בהעלאת קובץ");
-        anyFailed = true;
+    const failed: File[] = [];
+    try {
+      for (const file of pendingFiles) {
+        try {
+          const problem = uploadFileProblem(file);
+          if (problem) throw new Error(`${file.name}: ${problem}`);
+          // Straight to Blob, then record it. The old form-data POST stopped at Vercel's
+          // 4.5MB body limit and, on Android, failed as a bare network error ("Failed to
+          // fetch") that was never caught — no toast, button stuck (ticket 16/12/2026).
+          const blob = await blobUpload(`customers/${customerId}/doc.${fileExtension(file.name)}`, file, {
+            access: "public",
+            handleUploadUrl: `/api/customers/${customerId}/documents/upload-token`,
+            contentType: uploadContentType(file),
+            multipart: file.size > 4 * 1024 * 1024,
+          });
+          const res = await fetch(`/api/customers/${customerId}/documents`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: blob.url,
+              fileName: file.name,
+              category: uploadCategory,
+              label: uploadLabel.trim() || undefined,
+            }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || "שגיאה בשמירת המסמך");
+          }
+        } catch (e) {
+          failed.push(file);
+          toast.error(directUploadErrorText(e));
+        }
       }
+    } finally {
+      setIsUploading(false);
+      // Keep only what failed, so a retry doesn't upload the rest twice.
+      setPendingFiles(failed);
+      if (failed.length === 0) {
+        setUploadLabel("");
+        setUploadCategory("other");
+        setShowUploadForm(false);
+        toast.success("המסמך הועלה");
+      }
+      queryClient.invalidateQueries({ queryKey: ["customerDocs", customerId] });
+      queryClient.invalidateQueries({ queryKey: ["customer", customerId] });
     }
-    setIsUploading(false);
-    if (!anyFailed) {
-      setPendingFiles([]);
-      setUploadLabel("");
-      setUploadCategory("other");
-      setShowUploadForm(false);
-    }
-    queryClient.invalidateQueries({ queryKey: ["customerDocs", customerId] });
-    queryClient.invalidateQueries({ queryKey: ["customer", customerId] });
   };
 
   const filteredDocs = filterCategory
@@ -177,18 +201,29 @@ export function CustomerDocumentsSection({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.jpg,.jpeg,.png,.heic,.doc,.docx,.xls,.xlsx"
+            accept=".pdf,.jpg,.jpeg,.png,.heic,.doc,.docx,.xls,.xlsx,application/pdf,image/*,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="hidden"
             onChange={async (e) => {
-              if (!e.target.files) return;
-              const compressed = await Promise.all(Array.from(e.target.files).map((f) => compressImage(f)));
-              const valid = compressed.filter((f) => f.size <= MAX_UPLOAD_BYTES);
-              const oversized = compressed.filter((f) => f.size > MAX_UPLOAD_BYTES);
-              setPendingFiles((prev) => [...prev, ...valid]);
-              if (oversized.length > 0) {
-                alert(`${oversized.length} קובץ/ים חורגים מגודל מקסימלי של ${MAX_UPLOAD_MB}MB ולא נוספו.`);
+              const input = e.target;
+              const picked = input.files ? Array.from(input.files) : [];
+              if (picked.length === 0) return;
+              const ready: File[] = [];
+              for (const f of picked) {
+                try {
+                  // Android hands over a temporary link to the file (Drive, WhatsApp,
+                  // Downloads); read it now while it is valid, and fix an empty/odd type.
+                  const bytes = await f.arrayBuffer();
+                  const copy = new globalThis.File([bytes], f.name, { type: uploadContentType(f) || f.type, lastModified: f.lastModified });
+                  const file = await compressImage(copy);
+                  const problem = uploadFileProblem(file);
+                  if (problem) toast.error(`${f.name}: ${problem}`);
+                  else ready.push(file);
+                } catch {
+                  toast.error(`לא ניתן לקרוא את הקובץ ${f.name}. אם הוא בגוגל דרייב או בוואטסאפ, שמרו אותו קודם במכשיר ונסו שוב.`);
+                }
               }
-              e.target.value = "";
+              setPendingFiles((prev) => [...prev, ...ready]);
+              input.value = "";
             }}
           />
 
@@ -331,7 +366,7 @@ export function CustomerDocumentsSection({
                     {new Date(doc.createdAt).toLocaleDateString("he-IL")}
                   </p>
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                   <a
                     href={doc.url}
                     target="_blank"

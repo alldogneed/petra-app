@@ -2,12 +2,13 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import crypto from "crypto";
-import { put, del } from "@vercel/blob";
+import { put, del, head } from "@vercel/blob";
 import { isGuardError } from "@/lib/auth-guards";
 import { requireCustomerAccess } from "@/lib/customer-access";
 import { getCustomerDocuments, mutateCustomerDocuments } from "@/services/customer-detail";
 import { ServiceError } from "@/services/types";
-import { MAX_FILE_SIZE, ALLOWED_FILE_EXTENSIONS, ALLOWED_MIME_TYPES } from "@/lib/file-upload-constants";
+import { MAX_FILE_SIZE, ALLOWED_FILE_EXTENSIONS } from "@/lib/file-upload-constants";
+import { ownBlobPath, uploadContentType } from "@/lib/blob-direct-upload";
 
 const DOCUMENT_CATEGORIES = [
   "contract",      // חוזה
@@ -56,6 +57,12 @@ export async function POST(
     const authResult = await requireCustomerAccess(request, "write");
     if (isGuardError(authResult)) return authResult;
 
+    // Direct upload (files up to 10MB): the browser already put the file in Blob via
+    // …/documents/upload-token; here we only record it, after checking the URL is ours.
+    if ((request.headers.get("content-type") || "").includes("application/json")) {
+      return recordDirectUpload(request, params.id, authResult.businessId);
+    }
+
     const formData = await request.formData();
     const file = formData.get("file") as File;
     const category = (formData.get("category") as string) || "other";
@@ -73,9 +80,12 @@ export async function POST(
       );
     }
 
-    // Validate file extension and MIME type
+    // Validate file extension and MIME type. Android pickers (Drive, WhatsApp, Samsung
+    // "My Files") often send a PDF as "" or application/octet-stream — derive it from the
+    // extension instead of rejecting a valid file.
     const ext = file.name.split(".").pop()?.toLowerCase() || "";
-    if (!ALLOWED_FILE_EXTENSIONS.includes(ext as typeof ALLOWED_FILE_EXTENSIONS[number]) || !ALLOWED_MIME_TYPES.has(file.type)) {
+    const mimeType = uploadContentType(file);
+    if (!ALLOWED_FILE_EXTENSIONS.includes(ext as typeof ALLOWED_FILE_EXTENSIONS[number]) || !mimeType) {
       return NextResponse.json(
         { error: `סוג קובץ לא נתמך (.${ext}). סוגים מותרים: ${ALLOWED_FILE_EXTENSIONS.join(", ")}` },
         { status: 400 }
@@ -101,13 +111,13 @@ export async function POST(
     // Upload to Vercel Blob
     const fileId = crypto.randomBytes(16).toString("hex");
     const blobPath = `customers/${params.id}/${fileId}.${ext}`;
-    const blob = await put(blobPath, file, { access: "public" });
+    const blob = await put(blobPath, file, { access: "public", contentType: mimeType });
 
     const newDoc = {
       id: fileId,
       name: label || file.name.replace(/[<>"'&]/g, "").slice(0, 255),
       originalName: file.name.replace(/[<>"'&]/g, "").slice(0, 255),
-      mimeType: file.type || "application/octet-stream",
+      mimeType,
       size: file.size,
       url: blob.url,
       category,
@@ -186,4 +196,64 @@ export async function DELETE(
       { status: 500 }
     );
   }
+}
+
+const DOC_CATEGORY_SET = new Set<string>(DOCUMENT_CATEGORIES);
+
+async function recordDirectUpload(request: NextRequest, customerId: string, businessId: string) {
+  let body: Record<string, unknown>;
+  try { body = await request.json(); } catch { return NextResponse.json({ error: "בקשה לא תקינה" }, { status: 400 }); }
+
+  const url = typeof body.url === "string" ? body.url : "";
+  const path = ownBlobPath(url, `customers/${customerId}/`);
+  if (!path) return NextResponse.json({ error: "קובץ לא תקין" }, { status: 400 });
+
+  const category = typeof body.category === "string" && DOC_CATEGORY_SET.has(body.category) ? body.category : null;
+  if (!category) return NextResponse.json({ error: "קטגוריה לא תקינה" }, { status: 400 });
+
+  const clean = (v: unknown) => (typeof v === "string" ? v.replace(/[<>"'&]/g, "").trim().slice(0, 255) : "");
+  const originalName = clean(body.fileName) || path.split("/").pop() || "document";
+  const label = clean(body.label);
+
+  // The file must really exist in our store (and respect the size limit).
+  let size = 0;
+  try {
+    const meta = await head(url);
+    size = meta.size;
+  } catch {
+    return NextResponse.json({ error: "הקובץ לא נמצא – נסו להעלות שוב" }, { status: 400 });
+  }
+  if (size > MAX_FILE_SIZE) {
+    await del(url).catch(() => {});
+    return NextResponse.json({ error: "קובץ גדול מדי – מקסימום 10MB" }, { status: 400 });
+  }
+
+  const newDoc = {
+    id: crypto.randomBytes(16).toString("hex"),
+    name: label || originalName,
+    originalName,
+    // From the stored path's extension, never from the client.
+    mimeType: uploadContentType({ name: path, type: "" }) || "application/octet-stream",
+    size,
+    url,
+    category,
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    const duplicate = await mutateCustomerDocuments(businessId, prisma, customerId, (docs) => {
+      if (docs.some((d) => d.url === url)) return { docs, result: true };
+      return { docs: [...docs, newDoc], result: false };
+    });
+    if (duplicate) return NextResponse.json({ error: "המסמך כבר נשמר" }, { status: 409 });
+  } catch (e) {
+    if (e instanceof ServiceError) {
+      const status = e.code === "NOT_FOUND" ? 404 : e.code === "CONFLICT" ? 409 : 400;
+      return NextResponse.json({ error: e.code === "NOT_FOUND" ? "לקוח לא נמצא" : e.message }, { status });
+    }
+    console.error("POST customer document (direct) error:", e);
+    return NextResponse.json({ error: "שגיאה בשמירת המסמך" }, { status: 500 });
+  }
+
+  return NextResponse.json(newDoc, { status: 201 });
 }
