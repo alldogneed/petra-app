@@ -5,7 +5,7 @@ import { useState, useRef } from "react";
 import { X, Upload, FileText, Trash2, Download, FolderOpen, File, FileCheck, Image as ImageIcon } from "lucide-react";
 import { toast } from "sonner";
 import { upload as blobUpload } from "@vercel/blob/client";
-import { directUploadErrorText, fileExtension, uploadContentType, uploadFileProblem } from "@/lib/blob-direct-upload";
+import { directUploadErrorText, sniffContentType, uploadContentType, uploadExtension, uploadFileProblem } from "@/lib/blob-direct-upload";
 import { ConfirmDeleteModal } from "@/components/ui/ConfirmDeleteModal";
 import { cn } from "@/lib/utils";
 import { DOC_CATEGORY_COLORS, DOC_CATEGORY_LABELS } from "./SendContractSection";
@@ -71,7 +71,7 @@ export function CustomerDocumentsSection({
           // Straight to Blob, then record it. The old form-data POST stopped at Vercel's
           // 4.5MB body limit and, on Android, failed as a bare network error ("Failed to
           // fetch") that was never caught — no toast, button stuck (ticket 16/12/2026).
-          const blob = await blobUpload(`customers/${customerId}/doc.${fileExtension(file.name)}`, file, {
+          const blob = await blobUpload(`customers/${customerId}/doc.${uploadExtension(file)}`, file, {
             access: "public",
             handleUploadUrl: `/api/customers/${customerId}/documents/upload-token`,
             contentType: uploadContentType(file),
@@ -212,8 +212,11 @@ export function CustomerDocumentsSection({
                 try {
                   // Android hands over a temporary link to the file (Drive, WhatsApp,
                   // Downloads); read it now while it is valid, and fix an empty/odd type.
+                  // A file with no extension and no usable type is recognised by its
+                  // first bytes (e.g. "%PDF"), so a contract named only by its title uploads.
                   const bytes = await f.arrayBuffer();
-                  const copy = new globalThis.File([bytes], f.name, { type: uploadContentType(f) || f.type, lastModified: f.lastModified });
+                  const type = uploadContentType(f) || sniffContentType(new Uint8Array(bytes, 0, Math.min(8, bytes.byteLength))) || f.type;
+                  const copy = new globalThis.File([bytes], f.name, { type, lastModified: f.lastModified });
                   const file = await compressImage(copy);
                   const problem = uploadFileProblem(file);
                   if (problem) toast.error(`${f.name}: ${problem}`);

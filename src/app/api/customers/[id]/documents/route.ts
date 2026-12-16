@@ -8,7 +8,7 @@ import { requireCustomerAccess } from "@/lib/customer-access";
 import { getCustomerDocuments, mutateCustomerDocuments } from "@/services/customer-detail";
 import { ServiceError } from "@/services/types";
 import { MAX_FILE_SIZE, ALLOWED_FILE_EXTENSIONS } from "@/lib/file-upload-constants";
-import { ownBlobPath, uploadContentType } from "@/lib/blob-direct-upload";
+import { ownBlobPath, uploadContentType, uploadExtension } from "@/lib/blob-direct-upload";
 
 const DOCUMENT_CATEGORIES = [
   "contract",      // חוזה
@@ -83,7 +83,7 @@ export async function POST(
     // Validate file extension and MIME type. Android pickers (Drive, WhatsApp, Samsung
     // "My Files") often send a PDF as "" or application/octet-stream — derive it from the
     // extension instead of rejecting a valid file.
-    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    const ext = uploadExtension(file);
     const mimeType = uploadContentType(file);
     if (!ALLOWED_FILE_EXTENSIONS.includes(ext as typeof ALLOWED_FILE_EXTENSIONS[number]) || !mimeType) {
       return NextResponse.json(
