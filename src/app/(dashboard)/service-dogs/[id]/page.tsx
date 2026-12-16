@@ -90,7 +90,7 @@ import {
 } from "@/lib/service-dogs";
 import { toast } from "sonner";
 import { upload as blobUpload } from "@vercel/blob/client";
-import { directUploadErrorText, fileExtension, uploadContentType, uploadFileProblem } from "@/lib/blob-direct-upload";
+import { directUploadErrorText, normalizeUploadFile, uploadContentType, uploadExtension, uploadFileProblem } from "@/lib/blob-direct-upload";
 import { TierGate } from "@/components/paywall/TierGate";
 import { PetraLoader } from "@/components/ui/PetraLoader";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -3434,23 +3434,30 @@ function UploadDogDocModal({
 
   const handleUpload = async () => {
     if (!file || !name.trim()) return;
-    const problem = uploadFileProblem(file);
+    let toSend: File;
+    try {
+      // Android: a name without ".pdf" and a temporary link (see normalizeUploadFile).
+      toSend = await normalizeUploadFile(file);
+    } catch {
+      toast.error("לא ניתן לקרוא את הקובץ. אם הוא בגוגל דרייב או בוואטסאפ, שמרו אותו קודם במכשיר ונסו שוב.");
+      return;
+    }
+    const problem = uploadFileProblem(toSend);
     if (problem) { toast.error(problem); return; }
     setUploading(true);
     try {
       // Straight to Blob (an API route body stops at 4.5MB on Vercel — files up to the
       // advertised 10MB used to fail with a bare "שגיאה בהעלאה"), then record it.
-      const ext = fileExtension(file.name);
-      const blob = await blobUpload(`service-dogs/${dogId}/doc.${ext}`, file, {
+      const blob = await blobUpload(`service-dogs/${dogId}/doc.${uploadExtension(toSend)}`, toSend, {
         access: "public",
         handleUploadUrl: `/api/service-dogs/${dogId}/documents/upload-token`,
-        contentType: uploadContentType(file),
-        multipart: file.size > 4 * 1024 * 1024,
+        contentType: uploadContentType(toSend),
+        multipart: toSend.size > 4 * 1024 * 1024,
       });
       const res = await fetch(`/api/service-dogs/${dogId}/documents`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: blob.url, name: name.trim(), docType, fileName: file.name }),
+        body: JSON.stringify({ url: blob.url, name: name.trim(), docType, fileName: toSend.name }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
