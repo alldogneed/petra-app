@@ -21,12 +21,13 @@ export function isAllowedUploadExtension(ext: string): boolean {
   return (ALLOWED_FILE_EXTENSIONS as readonly string[]).includes(ext);
 }
 
-/** Problem with a file before uploading, in Hebrew; null = OK. */
-export function uploadFileProblem(file: { name: string; size: number }): string | null {
+/** Problem with a file before uploading, in Hebrew; null = OK. A name without an
+ *  extension is fine when the type says what it is (Android, see uploadExtension). */
+export function uploadFileProblem(file: { name: string; size: number; type?: string }): string | null {
   if (file.size > MAX_FILE_SIZE) {
     return `קובץ גדול מדי – מקסימום 10MB (קובץ זה: ${(file.size / 1024 / 1024).toFixed(1)}MB)`;
   }
-  if (!isAllowedUploadExtension(fileExtension(file.name))) return "סוג קובץ לא מורשה";
+  if (!uploadExtension({ name: file.name, type: file.type ?? "" })) return "סוג קובץ לא מורשה";
   return null;
 }
 
@@ -53,6 +54,54 @@ const EXT_MIME: Record<string, string> = {
   xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   csv: "text/csv", txt: "text/plain", rtf: "application/rtf",
 };
+
+const MIME_EXT: Record<string, string> = {
+  "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif",
+  "image/webp": "webp", "image/heic": "heic", "image/heif": "heif", "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "text/csv": "csv", "text/plain": "txt", "application/rtf": "rtf", "text/rtf": "rtf",
+};
+
+/**
+ * The extension to store a file under: its own when allowed, else the one its type
+ * implies. Android often names a file picked from WhatsApp / Drive / Downloads without
+ * ".pdf" ("חוזה 2027 דיגיטלי") — the old form-data route checked the type and took it;
+ * the extension-only check of 16/12/2026 rejected it as "סוג קובץ לא מורשה" (same day,
+ * גבעת הכלבים). "" = not allowed.
+ */
+export function uploadExtension(file: { name: string; type: string }): string {
+  const own = fileExtension(file.name);
+  if (isAllowedUploadExtension(own)) return own;
+  return MIME_EXT[file.type] ?? "";
+}
+
+/** Type from the first bytes, for a file with neither a usable name nor type. */
+export function sniffContentType(head: Uint8Array): string | undefined {
+  const b = (i: number) => head[i];
+  if (b(0) === 0x25 && b(1) === 0x50 && b(2) === 0x44 && b(3) === 0x46) return "application/pdf"; // %PDF
+  if (b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4e && b(3) === 0x47) return "image/png";
+  if (b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff) return "image/jpeg";
+  return undefined;
+}
+
+/**
+ * Read a picked file into memory now (Android hands over a temporary link that can stop
+ * working before the upload) and give it a usable type and name: the type we accept
+ * (browser's, by extension, or by its first bytes) and ".pdf"-style extension appended
+ * when the name has none — so the stored path, the document name and the download all
+ * carry it.
+ */
+export async function normalizeUploadFile(f: File): Promise<File> {
+  const bytes = await f.arrayBuffer();
+  const type = uploadContentType(f) || sniffContentType(new Uint8Array(bytes, 0, Math.min(8, bytes.byteLength))) || f.type;
+  const ext = uploadExtension({ name: f.name, type });
+  const name = ext && fileExtension(f.name) !== ext && !isAllowedUploadExtension(fileExtension(f.name))
+    ? `${f.name.replace(/\.+$/, "")}.${ext}`
+    : f.name;
+  return new globalThis.File([bytes], name, { type, lastModified: f.lastModified });
+}
 
 /** The browser's type when it is one we accept, else derived from the extension (some
  *  systems give PDFs an empty / odd type, which Blob's allowedContentTypes would reject). */
