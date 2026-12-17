@@ -101,7 +101,7 @@ import {
   pricesAlreadySent,
   PRICE_QUESTION_NOTE,
 } from "@/lib/alldog-bot/logic";
-import { buildBotContext, enforceIdentityAnswer, enforceOpening, HUMAN_BITE_NOTE, isBareGreeting, isFirstBotReply, isGenericFirstMessage, mentionsHumanBite } from "@/lib/alldog-bot/prompt";
+import { buildBotContext, enforceIdentityAnswer, enforceOpening, ensureFirstReplyAsks, HUMAN_BITE_NOTE, isBareGreeting, isFirstBotReply, isGenericFirstMessage, mentionsHumanBite } from "@/lib/alldog-bot/prompt";
 import { HANDOFF_MODE_TOOLS, runBotTurn } from "@/lib/alldog-bot/agent";
 import { closingWhenNow, createDbExecutor, dropDeletedLeadLink, flagMediaForHuman, updateConversationLog, type BotConversationRef } from "@/lib/alldog-bot/actions";
 import { MINOR_FACT, withFact } from "@/lib/alldog-bot/journal";
@@ -960,6 +960,9 @@ async function reply(item: PendingInbound, mode: "normal" | "handoff" = "normal"
       text = dropLinkClaims(text);
     }
   }
+  // Ron 4976, 16/12: after the guards and the link cleanup only "היי, כאן צוות AllDog" was left → the first
+  // reply always carries the first question.
+  if (lang === "he" && !handoffMode && !executor.closing && !afterHandoff) text = ensureFirstReplyAsks(firstBotReply, text);
   if (executor.guideSlug) await rememberGuide(conv.id, executor.guideSlug);
   const extraParts: string[] = [];
   const extraKinds: string[] = [];
