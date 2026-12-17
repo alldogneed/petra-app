@@ -11,6 +11,7 @@
 import { renderPlaybook } from "@/lib/alldog-bot/playbook";
 import { WHO_CALLS_BACK } from "@/lib/alldog-bot/handoff";
 import { isNeutralCannedText } from "@/lib/alldog-bot/language";
+import { withoutPlayBiting } from "@/lib/alldog-bot/bite";
 
 /** Or's opening line, word for word — the bot's first message when the customer only said hi. */
 export const OPENING_LINE = "היי, מה קורה? כאן צוות AllDog 🙂 אשמח לשמוע בקצרה על הכלב";
@@ -242,7 +243,8 @@ const HUMAN_BITE_RE =
 
 /** The customer reported a bite / attack on a PERSON (not "no bites", not dog-on-dog only). */
 export function mentionsHumanBite(text: string): boolean {
-  const t = text.replace(/\s+/g, " ");
+  // Ron 4976, 16/12: "נשיכות מתוך משחק, …, קפיצות על אנשים" is a puppy playing, not a bite on a person.
+  const t = withoutPlayBiting(text).replace(/\s+/g, " ");
   if (/(לא|אף פעם לא|בלי)\s+(נשך|נשכה|נשיכות|נשיכה)/u.test(t) && !/(נשך|נשכה) את/u.test(t)) return false;
   return HUMAN_BITE_RE.test(t);
 }
@@ -307,8 +309,25 @@ export function enforceOpening(isFirstReply: boolean, firstUserText: string, rep
     .filter((l) => !l.trim() || !(isBareGreeting(l) || /^(?:היי|הי|שלום|אהלן)[\s,!]*(?:מה\s+(?:קורה|נשמע|שלומך))?[\s?!.🙂]*$/u.test(l.trim())))
     .join("\n")
     .trim();
-  if (!body) return greeting === OPENING_GREETING ? `${greeting}\n\n${FIRST_CONTENT_QUESTION}` : greeting;
+  // Ron 4976, 16/12: only "היי, כאן צוות AllDog" went out to a long message about two dogs — a greeting
+  // alone is never a first reply; the first question always comes with it.
+  if (!body) return `${greeting}\n\n${FIRST_CONTENT_QUESTION}`;
   return `${greeting}\n\n${body}`;
+}
+
+/**
+ * Last check of the very first reply, after every guard and link cleanup ran: if nothing but the
+ * greeting is left, the first question is added (Ron 4976, 16/12 — the customer was left with a bare
+ * "היי, כאן צוות AllDog" and nothing to answer). Pure — tested.
+ */
+export function ensureFirstReplyAsks(isFirstReply: boolean, reply: string): string {
+  if (!isFirstReply) return reply;
+  const t = reply.trim();
+  if (!t) return reply;
+  const rest = t
+    .replace(/^(?:היי|הי|שלום|אהלן)[ ,!]*(?:מה\s+קורה\?\s*)?[^\n]{0,25}?AllDog[ !,.]*🙂?/u, "")
+    .replace(/[\s🙂🙏!.,]+/gu, "");
+  return rest ? reply : `${t}\n\n${FIRST_CONTENT_QUESTION}`;
 }
 
 /**

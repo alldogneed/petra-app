@@ -3,6 +3,7 @@
  * src/lib/__tests__/alldog-bot.test.ts.
  */
 import { dropMetaNarration, practicalStyle } from "@/lib/alldog-bot/reply-hygiene";
+import { withoutPlayBiting } from "@/lib/alldog-bot/bite";
 
 // ─── Inbound message classification ──────────────────────────────────────────
 
@@ -831,7 +832,8 @@ export function namePlaceNote(text: string): string | null {
 /** An attack / bite in what the customer said → no "מעולה" in the closing (29c). */
 const SERIOUS_RE = /(?:תוקף|תוקפת|תקף|תקפה|מתקיף|מתקיפה|נשך|נשכה|נושך|נושכת|נשיכה|נשיכות|תקיפה|מתנפל|מתנפלת|פצע|פציעה|דימם|תפרים)/u;
 export function isSeriousIncident(texts: string[]): boolean {
-  return texts.some((t) => SERIOUS_RE.test(t));
+  // Ron 4976, 16/12: a puppy's play biting ("נשיכות מתוך משחק") is not a serious incident.
+  return texts.some((t) => SERIOUS_RE.test(withoutPlayBiting(t)));
 }
 
 /** "מעולה ," / "אחלה ," / "יופי ," at the start of a line — dropped after an attack / bite (29c). */
