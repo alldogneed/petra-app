@@ -26,6 +26,7 @@ const paymentFailed = jest.fn(async () => undefined);
 jest.mock("@/lib/email", () => ({ sendEmail: jest.fn(async () => undefined), sendPaymentFailedEmail: (...a: any[]) => (paymentFailed as any)(...a) }));
 jest.mock("@/lib/cron-auth", () => ({ verifyCronAuth: () => true }));
 jest.mock("@/lib/cardcom-activation", () => ({ reconcilePendingPayments: async () => [] }));
+jest.mock("@/lib/cardcom-card-update", () => ({ reconcileCardUpdates: async () => [] }));
 jest.mock("@/lib/cardcom-transactions", () => {
   const actual = jest.requireActual("@/lib/cardcom-transactions");
   // An unrelated charge on the terminal — none for this business's card.

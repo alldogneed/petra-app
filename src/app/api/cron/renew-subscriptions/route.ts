@@ -5,6 +5,7 @@ import { verifyCronAuth } from "@/lib/cron-auth";
 import { sendEmail, sendPaymentFailedEmail } from "@/lib/email";
 import { billingProfile } from "@/lib/subscription-billing";
 import { reconcilePendingPayments } from "@/lib/cardcom-activation";
+import { reconcileCardUpdates } from "@/lib/cardcom-card-update";
 import { RECURRING_GRACE_DAYS } from "@/lib/subscription-access";
 import {
   listTerminalTransactions,
@@ -81,6 +82,19 @@ export async function GET(request: NextRequest) {
           ? `${r.businessName}: הופעל מנוי מתשלום שלא הושלם בדפדפן — ${r.detail ?? ""}`
           : `${r.businessName}: שגיאה באימות תשלום ממתין — ${r.detail ?? ""}`
       );
+
+    // ── Step 0b: card updates that never finished ─────────────────────────
+    // Indicator missed → apply now; customer left the page → remind them once.
+    const cardUpdates = await reconcileCardUpdates(now).catch((err) => {
+      console.error("renew-subscriptions: card-update reconcile failed:", err);
+      return [];
+    });
+    for (const c of cardUpdates) {
+      if (c.outcome === "updated") reconcileAlerts.push(`${c.businessName}: עדכון כרטיס שלא הגיע מקארדקום הושלם עכשיו — ${c.detail ?? ""}`);
+      else if (c.outcome === "failed") reconcileAlerts.push(`${c.businessName}: עדכון כרטיס אומת בקארדקום אבל נכשל — ${c.detail ?? ""}`);
+      else if (c.outcome === "abandoned") reconcileAlerts.push(`${c.businessName}: לא השלים עדכון כרטיס${c.reminded ? " — נשלחה תזכורת ללקוח" : " (המנוי לא פעיל — לא נשלחה תזכורת)"}`);
+      else if (c.outcome === "error") reconcileAlerts.push(`${c.businessName}: שגיאה בבדיקת עדכון כרטיס — ${c.detail ?? ""}`);
+    }
 
     const windowStart = new Date(now.getTime() - 14 * 86_400_000);
     const windowEnd = new Date(now.getTime() + 3 * 86_400_000);
@@ -169,6 +183,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       reconciled,
+      cardUpdates,
       checked: businesses.length,
       renewed,
       failures,
