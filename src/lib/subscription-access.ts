@@ -50,3 +50,49 @@ export function isSubscriptionLapsed(b: SubscriptionAccessInput, now: Date = new
   const until = subscriptionAccessUntil(b);
   return !!until && until < now;
 }
+
+const MANUAL_DEFAULT_DAYS = 30;
+
+export interface ManualSubscriptionInput extends SubscriptionAccessInput {
+  tier: string;
+}
+
+/**
+ * Owner panel (PATCH /api/owner/tenants/[id]) used to change only `tier`. On a
+ * business whose subscription already lapsed (status "expired", endsAt in the
+ * past) the panel then showed the paid tier while the customer kept seeing free —
+ * auth.ts derives the effective tier from status + endsAt, not from `tier`.
+ *
+ * Granting a paid tier, or a future end date on a paid tier, must reopen the
+ * subscription so what the owner sees is what the customer gets:
+ *   - status → "active"
+ *   - endsAt → the date the owner set, else the current one if still ahead,
+ *     else now + 30 days.
+ * Returns the extra fields to write, or null when nothing needs reopening.
+ * "cancel_pending" is left alone: the customer asked to stop.
+ */
+export function reopenOnManualChange(
+  existing: ManualSubscriptionInput,
+  change: { tier?: string; subscriptionEndsAt?: Date | null },
+  now: Date = new Date(),
+): { subscriptionStatus: "active"; subscriptionEndsAt: Date } | null {
+  const tier = change.tier ?? existing.tier;
+  if (tier === "free") return null;
+  if (existing.subscriptionStatus === "cancel_pending") return null;
+
+  const touchesTier = change.tier !== undefined && change.tier !== "free";
+  const setsFutureEnd = !!change.subscriptionEndsAt && change.subscriptionEndsAt.getTime() > now.getTime();
+  if (!touchesTier && !setsFutureEnd) return null;
+
+  const notActive = existing.subscriptionStatus !== "active";
+  const lapsed = isSubscriptionLapsed(existing, now) || !existing.subscriptionEndsAt;
+  if (!notActive && !lapsed) return null;
+
+  const endsAt = setsFutureEnd
+    ? change.subscriptionEndsAt!
+    : existing.subscriptionEndsAt && existing.subscriptionEndsAt.getTime() > now.getTime()
+      ? existing.subscriptionEndsAt
+      : new Date(now.getTime() + MANUAL_DEFAULT_DAYS * 86_400_000);
+
+  return { subscriptionStatus: "active", subscriptionEndsAt: endsAt };
+}

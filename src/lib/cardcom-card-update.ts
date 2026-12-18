@@ -22,7 +22,7 @@ import {
   extractTokenExpiry,
   getPlanPrice,
 } from "@/lib/cardcom-recurring";
-import { safeEncryptCardcomToken } from "@/lib/cardcom-activation";
+import { safeEncryptCardcomToken, verifyLowProfile, CARDCOM_NOT_FOUND_CODE } from "@/lib/cardcom-activation";
 import { billingProfile, cardUpdateFirstBillDate, canUpdateCard } from "@/lib/subscription-billing";
 import {
   cardIdentityFromEventMetadata,
@@ -30,7 +30,7 @@ import {
   listTerminalTransactions,
   type CardIdentity,
 } from "@/lib/cardcom-transactions";
-import { sendEmail } from "@/lib/email";
+import { sendEmail, sendCardUpdateReminderEmail } from "@/lib/email";
 
 export const CARD_UPDATE_INDICATOR = "/api/cardcom/card-update-indicator";
 /** UserId suffix that marks a LowProfile session as a card update (never a payment). */
@@ -275,5 +275,133 @@ async function chargedThisPeriod(endsAt: Date | null, identity: CardIdentity, am
   } catch (err) {
     console.error("card-update: could not read Cardcom transactions:", err);
     return null;
+  }
+}
+
+// ── Safety net: card updates that never finished ───────────────────────────────
+
+/** Give the customer time to finish the Cardcom page before we look. */
+const RECONCILE_MIN_AGE_MS = 2 * 60 * 60 * 1000;
+/** Past this, an unverified session is treated as abandoned. */
+const RECONCILE_ABANDON_AFTER_MS = 24 * 60 * 60 * 1000;
+/** Older sessions are left alone (no surprise reminders about months-old attempts). */
+const RECONCILE_LOOKBACK_MS = 14 * 86_400_000;
+const RECONCILE_MAX_PER_RUN = 25;
+const CLOSED_CARD_UPDATE_EVENTS = ["card_updated", "card_update_failed", "card_update_abandoned"];
+
+export interface CardUpdateReconcileOutcome {
+  businessId: string;
+  businessName: string;
+  lowProfileCode: string;
+  outcome: "updated" | "failed" | "abandoned" | "superseded" | "still_pending" | "error";
+  reminded?: boolean;
+  detail?: string;
+}
+
+/**
+ * Runs from the daily renew cron. A `card_update_started` event with no
+ * `card_updated` / `card_update_failed` after it means Cardcom's indicator never
+ * reached us, or the customer left the page. Until now nothing looked again:
+ * the old (failing) recurring order stayed, and the customer dropped to free a
+ * week later without hearing that the update didn't go through.
+ *   - Cardcom confirms the card was saved → apply the update now (same path as the indicator).
+ *   - Not confirmed after a day → `card_update_abandoned`, and a business that
+ *     can still update its card gets one in-app message + email to finish it.
+ */
+export async function reconcileCardUpdates(now = new Date()): Promise<CardUpdateReconcileOutcome[]> {
+  const started = await prisma.subscriptionEvent.findMany({
+    where: {
+      eventType: "card_update_started",
+      lowprofileCode: { not: null },
+      createdAt: { gte: new Date(now.getTime() - RECONCILE_LOOKBACK_MS), lte: new Date(now.getTime() - RECONCILE_MIN_AGE_MS) },
+    },
+    select: { businessId: true, lowprofileCode: true, createdAt: true },
+    orderBy: { createdAt: "asc" },
+    take: RECONCILE_MAX_PER_RUN * 4,
+  });
+
+  const outcomes: CardUpdateReconcileOutcome[] = [];
+  for (const s of started) {
+    if (outcomes.length >= RECONCILE_MAX_PER_RUN) break;
+    const lowProfileCode = s.lowprofileCode!;
+    const closed = await prisma.subscriptionEvent.count({
+      where: { lowprofileCode: lowProfileCode, eventType: { in: CLOSED_CARD_UPDATE_EVENTS } },
+    });
+    if (closed > 0) continue;
+
+    const business = await prisma.business.findUnique({
+      where: { id: s.businessId },
+      select: { id: true, name: true, tier: true, subscriptionStatus: true },
+    });
+    const base = { businessId: s.businessId, businessName: business?.name ?? s.businessId, lowProfileCode };
+    const close = (reason: string, extra: Record<string, unknown> = {}) =>
+      prisma.subscriptionEvent.create({
+        data: { businessId: s.businessId, eventType: "card_update_abandoned", tier: business?.tier ?? null, lowprofileCode: lowProfileCode, metadata: { reason, ...extra } },
+      }).catch(() => null);
+
+    try {
+      // The customer opened a newer session — that one is what counts.
+      const newer = await prisma.subscriptionEvent.count({
+        where: { businessId: s.businessId, eventType: "card_update_started", createdAt: { gt: s.createdAt } },
+      });
+
+      const verified = await verifyLowProfile(lowProfileCode);
+      if (verified.ok) {
+        const result = await applyCardUpdate({ businessId: s.businessId, lowProfileCode, data: verified.data, ipAddress: null });
+        if (result.status === "updated") {
+          outcomes.push({ ...base, outcome: "updated", detail: `הוראת קבע ${result.recurringId}, חיוב ראשון ${result.firstBill.toISOString().slice(0, 10)}` });
+        } else if (result.status === "failed") {
+          outcomes.push({ ...base, outcome: "failed", detail: result.error });
+        }
+        continue;
+      }
+
+      if (newer > 0) {
+        await close("superseded");
+        outcomes.push({ ...base, outcome: "superseded" });
+        continue;
+      }
+
+      const ageMs = now.getTime() - s.createdAt.getTime();
+      if (verified.responseCode !== CARDCOM_NOT_FOUND_CODE && ageMs < RECONCILE_ABANDON_AFTER_MS) {
+        outcomes.push({ ...base, outcome: "still_pending", detail: `${verified.responseCode} ${verified.description ?? ""}` });
+        continue;
+      }
+
+      const remind = !!business && canUpdateCard(business);
+      await close("not_completed", { responseCode: verified.responseCode, description: verified.description ?? null, reminded: remind });
+      if (remind) await remindCardUpdate(s.businessId);
+      outcomes.push({ ...base, outcome: "abandoned", reminded: remind, detail: verified.description ?? undefined });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`reconcileCardUpdates: ${s.businessId}:`, err);
+      outcomes.push({ ...base, outcome: "error", detail: msg });
+    }
+  }
+  return outcomes;
+}
+
+async function remindCardUpdate(businessId: string) {
+  const actionUrl = "/settings?tab=subscription&update-card=1";
+  await prisma.systemMessage.create({
+    data: {
+      businessId,
+      title: "עדכון אמצעי התשלום לא הושלם",
+      content: "התחלתם לעדכן את כרטיס האשראי למנוי, אבל העדכון לא הושלם והכרטיס החדש לא נשמר. כדי שהמנוי לא יעבור למסלול החינמי, השלימו את העדכון — זה לוקח דקה ולא מחייב עכשיו.",
+      type: "warning",
+      actionUrl,
+      actionLabel: "השלמת עדכון אמצעי תשלום",
+    },
+  }).catch((e) => console.error("reconcileCardUpdates: system message failed:", e));
+
+  const owners = await prisma.businessUser.findMany({
+    where: { businessId, role: "owner", isActive: true },
+    select: { user: { select: { email: true, name: true } } },
+  });
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://petra-app.com";
+  for (const o of owners) {
+    if (!o.user.email) continue;
+    await sendCardUpdateReminderEmail({ to: o.user.email, name: o.user.name, updateUrl: `${appUrl}${actionUrl}` })
+      .catch((e) => console.error("reconcileCardUpdates: reminder email failed:", e));
   }
 }
