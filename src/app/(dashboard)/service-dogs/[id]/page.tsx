@@ -465,18 +465,20 @@ function ServiceDogProfilePageContent() {
   const tp = dog.trainingProgress;
   const mc = dog.medicalCompliance;
 
+  const dogDocs: DogDocument[] = Array.isArray(dog.documents) ? (dog.documents as DogDocument[]) : [];
   const tabs = [
     { id: "dogfile" as const, label: "תיק כלב", icon: Stethoscope },
     { id: "vaccinations" as const, label: "חיסונים וטיפולים", icon: Pill },
     { id: "placements" as const, label: "שיבוצים", icon: Activity },
     { id: "training" as const, label: "יומן אימונים", icon: Clock },
     { id: "tests" as const, label: "מבחני הסמכה", icon: GraduationCap, badge: Array.isArray(dog.trainingTests) ? (dog.trainingTests as unknown[]).length : 0 },
-    { id: "documents" as const, label: "מסמכים", icon: FileText, badge: Array.isArray(dog.documents) ? (dog.documents as unknown[]).length : 0 },
+    { id: "documents" as const, label: "מסמכים", icon: FileText, badge: dogDocs.filter((d) => belongsToDocumentsTab(d.docType)).length },
     { id: "insurance" as const, label: "ביטוח", icon: ShieldCheck },
     { id: "equipment" as const, label: "ציוד", icon: Package },
     { id: "medical" as const, label: "פרוטוקולים רפואיים", icon: Heart },
     { id: "compliance" as const, label: "דיווחי ציות", icon: Flag },
-    { id: "idcard" as const, label: "תעודת הסמכה", icon: CreditCard },
+    // Red count of uploaded certificate files, like the documents and tests tabs (סימבה 17/12/2026).
+    { id: "idcard" as const, label: "תעודת הסמכה", icon: CreditCard, badge: dogDocs.filter((d) => d.docType === "CERT_FILE").length },
   ].filter((tab) => perms.serviceDogProfileTabs[tab.id]);
   // A tab the owner switched off for this member (or a ?tab= deep link to it) falls back
   // to the first visible one; with every tab off only the dog header is left.

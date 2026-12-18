@@ -22,6 +22,7 @@ import {
   LayoutList,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { compareByBirthDate, compareByCertificationMonth } from "@/lib/service-dog-sort";
 import { ServiceDogsTabs } from "@/components/service-dogs/ServiceDogsTabs";
 import {
   SERVICE_DOG_PHASES,
@@ -115,11 +116,8 @@ function ServiceDogsListPageContent() {
         : !ARCHIVE_PHASES.includes(d.phase);
       return matchSearch && matchPhase && matchArchive;
     })
-    .sort((a, b) => {
-      const dateA = a.pet.birthDate ? new Date(a.pet.birthDate).getTime() : Infinity;
-      const dateB = b.pet.birthDate ? new Date(b.pet.birthDate).getTime() : Infinity;
-      return dateA - dateB; // oldest first
-    });
+    // "מוסמך": by certification month across years (סימבה 17/12/2026); otherwise oldest first.
+    .sort(phaseFilter === "CERTIFIED" ? compareByCertificationMonth : compareByBirthDate);
 
   const activeDogs = dogs.filter((d) => !ARCHIVE_PHASES.includes(d.phase));
   const archivedDogs = dogs.filter((d) => ARCHIVE_PHASES.includes(d.phase));
